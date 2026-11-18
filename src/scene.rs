@@ -306,7 +306,7 @@ fn status_island(s: &mut Scene, state: &Value) {
     s.push(
         Widget::card(
             "status-battery-pill",
-            [150., 12., 112., 48.],
+            [150., 10., 112., 54.],
             "dock.battery-pill",
         )
         .parent(parent),
@@ -314,13 +314,28 @@ fn status_island(s: &mut Scene, state: &Value) {
     let percent = state["battery"]["state"]["percent"]
         .as_f64()
         .filter(|n| available(state, "battery") && n.is_finite() && *n >= 0. && *n <= 100.);
-    let icon = percent
-        .map(|p| format!("ukui-xr-battery-{p:.0}"))
-        .unwrap_or_else(|| "ukui-xr-battery-unknown".into());
+    let battery = &state["battery"]["state"];
+    let suffix = if available(state, "battery") && battery["status"] == "Charging" {
+        if battery["charge_speed"] == "fast" {
+            "-fast-charging"
+        } else {
+            "-charging"
+        }
+    } else if battery["external_power"] == true {
+        "-plugged"
+    } else {
+        ""
+    };
+    let icon = format!(
+        "ukui-xr-battery-{}{suffix}",
+        percent
+            .map(|p| format!("{p:.0}"))
+            .unwrap_or_else(|| "unknown".into())
+    );
     s.push(
         Widget::icon(
             "status-battery",
-            [158., 20., 36., 32.],
+            [158., 14., 30., 24.],
             &icon,
             "dock.status-icon",
         )
@@ -332,9 +347,18 @@ fn status_island(s: &mut Scene, state: &Value) {
     s.push(
         Widget::text(
             "status-battery-percent",
-            [198., 12., 64., 48.],
+            [198., 13., 64., 24.],
             &label,
             "taskbar.status",
+        )
+        .parent(parent),
+    );
+    s.push(
+        Widget::text(
+            "status-battery-state",
+            [158., 39., 104., 24.],
+            &battery_label(state),
+            "taskbar.caption",
         )
         .parent(parent),
     );
@@ -358,6 +382,26 @@ fn status_island(s: &mut Scene, state: &Value) {
             )
             .parent(parent),
         );
+    }
+}
+fn battery_label(state: &Value) -> String {
+    if !available(state, "battery") {
+        return "未知".into();
+    }
+    let b = &state["battery"]["state"];
+    let speed = match b["charge_speed"].as_str() {
+        Some("fast") => "快充",
+        Some("slow") => "慢充",
+        _ => "充电",
+    };
+    match b["status"].as_str() {
+        Some("Full") => "已充满".into(),
+        Some("Charging") => speed.into(),
+        Some("Discharging") if b["external_power"] == true => "插电耗电".into(),
+        Some("Discharging") => "放电中".into(),
+        Some("Not charging") if b["external_power"] == true => "暂停充电".into(),
+        _ if b["external_power"] == true => "已接电源".into(),
+        _ => "未知".into(),
     }
 }
 fn control(s: &mut Scene, state: &Value) {
@@ -824,11 +868,31 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
         "chinese-commit",
         true,
     );
+    let b = &state["battery"]["state"];
+    let mut power = format!("电池 · {}", battery_label(state));
+    if let Some(w) = b["input_power_w"].as_f64() {
+        power += &format!(" · 输入 {w:.1} W");
+    }
+    if let Some(w) = b["battery_power_w"].as_f64() {
+        power += &format!(
+            " · 电池{} {:.1} W",
+            if w < 0. { "耗电" } else { "充入" },
+            w.abs()
+        );
+    }
+    text(
+        s,
+        "panel",
+        "battery-detail",
+        [28., 532., 544., 32.],
+        &power,
+        true,
+    );
     text(
         s,
         "panel",
         "result-title",
-        [28., 554., 544., 28.],
+        [28., 574., 544., 28.],
         "最近操作",
         true,
     );
@@ -843,7 +907,7 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
             s,
             "panel",
             &format!("result-{i}"),
-            [28., 594. + i as f32 * 34., 544., 30.],
+            [28., 610. + i as f32 * 34., 544., 30.],
             &line.iter().collect::<String>(),
             true,
         );

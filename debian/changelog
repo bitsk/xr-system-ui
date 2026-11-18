@@ -1,3 +1,9 @@
+xr-system-ui (0.3.2) unstable; urgency=medium
+
+  * Report measured charging, slow/fast input and battery drain across split power supplies.
+
+ -- bits <bigbits@hackx.cc>  Thu, 19 Nov 2026 01:15:48 +0800
+
 xr-system-ui (0.3.1) unstable; urgency=medium
 
   * Add dedicated drag and uniform scale handles to the spatial keyboard.

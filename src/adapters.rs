@@ -82,6 +82,9 @@ struct BatteryReading {
     status: String,
     energy_now_uwh: Option<f64>,
     energy_full_uwh: Option<f64>,
+    voltage_now_uv: Option<f64>,
+    current_now_ua: Option<f64>,
+    temperature_c: Option<f64>,
 }
 fn supply_text(path: &std::path::Path, attribute: &str) -> Option<String> {
     std::fs::read_to_string(path.join(attribute))
@@ -101,16 +104,46 @@ fn energy_percent(now: f64, full: f64) -> Option<f64> {
     let percent = now / full * 100.;
     percent.is_finite().then(|| percent.clamp(0., 100.))
 }
+fn supply_signed_number(path: &std::path::Path, attribute: &str) -> Option<f64> {
+    supply_text(path, attribute)?
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite())
+}
+fn active_usb_type(raw: &str) -> Option<&str> {
+    raw.split_once('[')?.1.split_once(']').map(|v| v.0)
+}
 /// Read Linux power_supply attributes only; never write charging policy or
 /// combine unlike charge/energy units or assume equally sized battery packs.
 pub fn battery() -> Result<Value> {
-    let root = std::path::Path::new("/sys/class/power_supply");
+    battery_at(std::path::Path::new("/sys/class/power_supply"))
+}
+fn battery_at(root: &std::path::Path) -> Result<Value> {
+    let mut inputs = Vec::new();
     let mut batteries = Vec::new();
     for entry in std::fs::read_dir(root).context("read power_supply class")? {
         let path = entry?.path();
-        if supply_text(&path, "type").as_deref() != Some("Battery")
-            || supply_text(&path, "scope").as_deref() == Some("Device")
-        {
+        let supply_type = supply_text(&path, "type").unwrap_or_default();
+        if supply_type != "Battery" && supply_text(&path, "scope").as_deref() != Some("Device") {
+            let usb_types = supply_text(&path, "usb_type").unwrap_or_default();
+            let status = supply_text(&path, "status");
+            let voltage = supply_number(&path, "voltage_now");
+            let current = supply_number(&path, "current_now");
+            // TCPM current_now describes the negotiated limit, not a measurement.
+            let measured_power = status
+                .as_ref()
+                .and_then(|_| voltage.zip(current))
+                .map(|(v, i)| v * i / 1e12);
+            inputs.push(
+                json!({"name":path.file_name().unwrap_or_default().to_string_lossy(),
+                "type":supply_type,"online":supply_number(&path,"online").map(|n| n > 0.),
+                "status":status,"health":supply_text(&path,"health"),
+                "usb_type":active_usb_type(&usb_types),"voltage_now_uv":voltage,
+                "current_now_ua":current,"current_max_ua":supply_number(&path,"current_max"),
+                "measured_input_power_w":measured_power}),
+            );
+        }
+        if supply_type != "Battery" || supply_text(&path, "scope").as_deref() == Some("Device") {
             continue;
         }
         let present = match supply_text(&path, "present").as_deref() {
@@ -132,6 +165,9 @@ pub fn battery() -> Result<Value> {
             status: supply_text(&path, "status").unwrap_or_else(|| "Unknown".into()),
             energy_now_uwh: supply_number(&path, "energy_now"),
             energy_full_uwh: supply_number(&path, "energy_full").filter(|n| *n > 0.),
+            voltage_now_uv: supply_number(&path, "voltage_now"),
+            current_now_ua: supply_signed_number(&path, "current_now"),
+            temperature_c: supply_signed_number(&path, "temp").map(|n| n / 10.),
         });
     }
     ensure!(
@@ -161,6 +197,41 @@ pub fn battery() -> Result<Value> {
     } else {
         (None, "unavailable_without_comparable_energy")
     };
+    inputs.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let online_inputs: Vec<_> = inputs.iter().filter(|v| v["online"] == true).collect();
+    let external_power = if !online_inputs.is_empty() {
+        Some(true)
+    } else if inputs.iter().any(|v| v["online"] == false) {
+        Some(false)
+    } else {
+        None
+    };
+    // Use only a charger with status: a separate TCPM supply is a contract.
+    let chargers: Vec<_> = online_inputs
+        .iter()
+        .filter(|v| v["status"].is_string())
+        .collect();
+    let input_power_w = if chargers.len() == 1 {
+        chargers[0]["measured_input_power_w"].as_f64()
+    } else {
+        None
+    };
+    let charge_speed = match (external_power, input_power_w) {
+        (Some(false), _) => "none",
+        (Some(true), Some(w)) if w >= 7.5 => "fast",
+        (Some(true), Some(_)) => "slow",
+        _ => "unknown",
+    };
+    // Linux current_now is signed: positive into the battery, negative out.
+    let battery_power_w = batteries
+        .iter()
+        .map(|b| {
+            b.voltage_now_uv
+                .zip(b.current_now_ua)
+                .map(|(v, i)| v * i / 1e12)
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(|values| values.iter().sum::<f64>());
     let charging = batteries.iter().any(|b| b.status == "Charging");
     let discharging = batteries.iter().any(|b| b.status == "Discharging");
     let known = batteries
@@ -179,10 +250,22 @@ pub fn battery() -> Result<Value> {
     } else {
         "Not charging"
     };
+    let (status, status_source) = match battery_power_w {
+        Some(w) if w < -0.1 => ("Discharging", "battery_power"),
+        Some(w) if w > 0.1 && external_power == Some(true) => ("Charging", "battery_power"),
+        _ if status == "Unknown" && batteries.len() == 1 && chargers.len() == 1 => (
+            chargers[0]["status"].as_str().unwrap_or("Unknown"),
+            "charger_status",
+        ),
+        _ => (status, "battery_status"),
+    };
     Ok(
         json!({"backend":"Linux power_supply sysfs (read only)","percent":percent,
         "percent_known":percent.is_some(),"status":status,"aggregation":aggregation,
-        "present_count":batteries.len(),"batteries":batteries}),
+        "present_count":batteries.len(),"batteries":batteries,"status_source":status_source,
+        "external_power":external_power,"charge_speed":charge_speed,
+        "charge_speed_basis":"measured charger input; fast >= 7.5 W",
+        "input_power_w":input_power_w,"battery_power_w":battery_power_w,"inputs":inputs}),
     )
 }
 
@@ -467,5 +550,75 @@ pub fn action(name: &str, value: Option<&str>) -> Result<Value> {
         }
         "refresh" => Ok(json!({"action":"refresh","observed":probe()})),
         _ => bail!("unknown system action {name}"),
+    }
+}
+
+#[cfg(test)]
+mod charging_tests {
+    use super::*;
+    fn put(root: &std::path::Path, name: &str, attrs: &[(&str, &str)]) {
+        let p = root.join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        for (key, value) in attrs {
+            std::fs::write(p.join(key), value).unwrap();
+        }
+    }
+    #[test]
+    fn split_gauge_and_charger_measures_net_drain_without_counting_tcpm_limit() {
+        let dir = std::env::temp_dir().join(format!("xr-battery-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        put(
+            &dir,
+            "gauge",
+            &[
+                ("type", "Battery"),
+                ("capacity", "4"),
+                ("current_now", "-900000"),
+                ("voltage_now", "3650000"),
+            ],
+        );
+        put(
+            &dir,
+            "charger",
+            &[
+                ("type", "USB"),
+                ("online", "1"),
+                ("status", "Charging"),
+                ("voltage_now", "5000000"),
+                ("current_now", "490000"),
+            ],
+        );
+        put(
+            &dir,
+            "tcpm",
+            &[
+                ("type", "USB"),
+                ("online", "1"),
+                ("voltage_now", "5000000"),
+                ("current_now", "3000000"),
+                ("current_max", "3000000"),
+                ("usb_type", "C PD [PD_PPS]"),
+            ],
+        );
+        let state = battery_at(&dir).unwrap();
+        assert_eq!(state["percent"], 4.);
+        assert_eq!(state["status"], "Discharging");
+        assert_eq!(state["charge_speed"], "slow");
+        assert_eq!(state["input_power_w"], 2.45);
+        assert_eq!(state["inputs"][1]["usb_type"], "PD_PPS");
+        assert!(state["battery_power_w"].as_f64().unwrap() < -3.);
+        put(&dir, "gauge", &[("current_now", "1200000")]);
+        put(&dir, "charger", &[("current_now", "2000000")]);
+        let state = battery_at(&dir).unwrap();
+        assert_eq!(state["status"], "Charging");
+        assert_eq!(state["charge_speed"], "fast");
+        put(&dir, "charger", &[("online", "0")]);
+        put(&dir, "tcpm", &[("online", "0")]);
+        put(&dir, "gauge", &[("current_now", "-1200000")]);
+        let state = battery_at(&dir).unwrap();
+        assert_eq!(state["external_power"], false);
+        assert_eq!(state["charge_speed"], "none");
+        assert!(state["input_power_w"].is_null());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

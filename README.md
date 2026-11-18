@@ -56,8 +56,22 @@ aggregated only when every pack has comparable `energy_now`/`energy_full` data;
 otherwise aggregate percent is null while per-pack readings remain available.
 Charge and energy units are never mixed and pack percentages are not averaged.
 `aggregation`, `percent_known`, `status`, `present_count` and `batteries` make
-that boundary explicit. No power-policy attributes are written and no new
-polling service is created: the existing system worker reads these attributes.
+that boundary explicit. Separate charger supplies provide status when a single
+gauge omits it. Signed battery current and voltage expose net battery power
+(positive charging, negative draining); measured drain takes precedence over a
+charger's `Charging` state. The taskbar distinguishes charging, full, paused,
+and draining while plugged in, with lightning or external-power symbols.
+
+`inputs` retains each supply's online state, selected (bracketed) USB type,
+voltage, current, current limit and health. `input_power_w` uses a single online
+charger with status; TCPM's `current_now` is a negotiated limit and is never
+counted as measured input. `charge_speed` describes instantaneous input:
+`fast` at 7.5 W or above, `slow` below it, `none` offline, and `unknown` without
+a measurement. This is a UI threshold, not a claim about adapter capability or
+PD negotiation; charge taper can change the label. System details show input
+and net battery watts, so plugged-in battery drain remains visible.
+No power-policy attributes are written and no new polling service is created:
+the existing system worker reads these attributes.
 See the [Linux power_supply class](https://www.kernel.org/doc/html/latest/power/power_supply_class.html)
 for the units and optional-attribute contract.
 
