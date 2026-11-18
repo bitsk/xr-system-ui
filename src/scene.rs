@@ -853,10 +853,30 @@ fn keyboard(s: &mut Scene, state: &Value, page: KeyboardPage) {
     let p = spatial(
         s,
         "keyboard-panel",
-        [1000., 280.],
-        [1.053, 0.29484],
+        [1000., 334.],
+        [1.053, 0.351702],
         [0., 1.27, -1.62],
         [16.5, 0., 0.],
+    );
+    s.push(
+        Widget::button(
+            "keyboard-drag",
+            [340., 278., 320., 48.],
+            "拖动键盘",
+            xr_shell_protocols::PANEL_MOVE_ACTION,
+            "button.secondary",
+        )
+        .parent(&p),
+    );
+    s.push(
+        Widget::button(
+            "keyboard-scale",
+            [832., 278., 144., 48.],
+            "缩放 ↘",
+            xr_shell_protocols::PANEL_SCALE_ACTION,
+            "button.secondary",
+        )
+        .parent(&p),
     );
     text(
         s,
