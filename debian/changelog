@@ -1,3 +1,9 @@
+xr-system-ui (0.3.4) unstable; urgency=medium
+
+  * Explain battery discharge on external power in system details.
+
+ -- bits <bigbits@hackx.cc>  Sun, 22 Nov 2026 15:16:24 +0800
+
 xr-system-ui (0.3.3) unstable; urgency=medium
 
   * Present battery status in one taskbar row with symbols and percentage.

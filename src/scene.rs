@@ -322,7 +322,6 @@ fn status_island(s: &mut Scene, state: &Value) {
     ) {
         (Some("Charging"), Some("fast"), _) => "-fast-charging",
         (Some("Charging"), _, _) => "-charging",
-        (Some("Discharging"), _, Some(true)) => "-plugged-discharging",
         (_, _, Some(true)) => "-plugged",
         _ => "",
     };
@@ -375,9 +374,9 @@ fn status_island(s: &mut Scene, state: &Value) {
         );
     }
 }
-fn battery_label(state: &Value) -> String {
+fn battery_label(state: &Value) -> &'static str {
     if !available(state, "battery") {
-        return "未知".into();
+        return "未知";
     }
     let b = &state["battery"]["state"];
     let speed = match b["charge_speed"].as_str() {
@@ -386,13 +385,13 @@ fn battery_label(state: &Value) -> String {
         _ => "充电",
     };
     match b["status"].as_str() {
-        Some("Full") => "已充满".into(),
-        Some("Charging") => speed.into(),
-        Some("Discharging") if b["external_power"] == true => "插电耗电".into(),
-        Some("Discharging") => "放电中".into(),
-        Some("Not charging") if b["external_power"] == true => "暂停充电".into(),
-        _ if b["external_power"] == true => "已接电源".into(),
-        _ => "未知".into(),
+        Some("Full") => "已充满",
+        Some("Charging") => speed,
+        Some("Discharging") if b["external_power"] == true => "已接电源，电池仍在放电",
+        Some("Discharging") => "放电中",
+        Some("Not charging") if b["external_power"] == true => "已接电源，未充电",
+        _ if b["external_power"] == true => "已接电源",
+        _ => "未知",
     }
 }
 fn control(s: &mut Scene, state: &Value) {
@@ -859,31 +858,38 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
         "chinese-commit",
         true,
     );
+    text(
+        s,
+        "panel",
+        "battery-detail",
+        [28., 528., 544., 28.],
+        &format!("电池 · {}", battery_label(state)),
+        true,
+    );
     let b = &state["battery"]["state"];
-    let mut power = format!("电池 · {}", battery_label(state));
+    let mut power = Vec::new();
     if let Some(w) = b["input_power_w"].as_f64() {
-        power += &format!(" · 输入 {w:.1} W");
+        power.push(format!("电源输入 {w:.1} W"));
     }
     if let Some(w) = b["battery_power_w"].as_f64() {
-        power += &format!(
-            " · 电池{} {:.1} W",
-            if w < 0. { "耗电" } else { "充入" },
-            w.abs()
+        let direction = if w < 0. { "输出" } else { "充入" };
+        power.push(format!("电池{direction} {:.1} W", w.abs()));
+    }
+    if !power.is_empty() {
+        text(
+            s,
+            "panel",
+            "battery-power",
+            [28., 556., 544., 28.],
+            &power.join(" · "),
+            true,
         );
     }
     text(
         s,
         "panel",
-        "battery-detail",
-        [28., 532., 544., 32.],
-        &power,
-        true,
-    );
-    text(
-        s,
-        "panel",
         "result-title",
-        [28., 574., 544., 28.],
+        [28., 588., 544., 28.],
         "最近操作",
         true,
     );
@@ -898,7 +904,7 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
             s,
             "panel",
             &format!("result-{i}"),
-            [28., 610. + i as f32 * 34., 544., 30.],
+            [28., 620. + i as f32 * 34., 544., 30.],
             &line.iter().collect::<String>(),
             true,
         );
