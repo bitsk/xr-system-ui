@@ -685,6 +685,14 @@ fn xr_controls(s: &mut Scene, state: &Value) {
             } else {
                 "实验功能：轻敲头显侧面两下"
             }
+        } else if key == "hand_tracking" && on == Some(true) {
+            if prefs["input_mode"] == "controllers" {
+                "手柄模式下暂停"
+            } else if xr["hand_service_started"] == true {
+                "运行中"
+            } else {
+                "等待手势服务"
+            }
         } else if key == "passthrough"
             && on == Some(true)
             && xr["scene"]["passthrough"]["render_active"] != true
