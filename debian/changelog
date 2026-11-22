@@ -1,3 +1,9 @@
+xr-system-ui (0.3.3) unstable; urgency=medium
+
+  * Present battery status in one taskbar row with symbols and percentage.
+
+ -- bits <bigbits@hackx.cc>  Sun, 22 Nov 2026 15:12:38 +0800
+
 xr-system-ui (0.3.2) unstable; urgency=medium
 
   * Report measured charging, slow/fast input and battery drain across split power supplies.

@@ -59,8 +59,10 @@ Charge and energy units are never mixed and pack percentages are not averaged.
 that boundary explicit. Separate charger supplies provide status when a single
 gauge omits it. Signed battery current and voltage expose net battery power
 (positive charging, negative draining); measured drain takes precedence over a
-charger's `Charging` state. The taskbar distinguishes charging, full, paused,
-and draining while plugged in, with lightning or external-power symbols.
+charger's `Charging` state. The taskbar shows the battery percentage on one
+line with a lightning bolt for charging, two bolts for fast charging, a plug
+for external power without charging, or a plug with a down arrow when the
+battery drains on external power. System details show the full state in text.
 
 `inputs` retains each supply's online state, selected (bracketed) USB type,
 voltage, current, current limit and health. `input_power_w` uses a single online

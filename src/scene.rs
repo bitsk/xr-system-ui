@@ -306,7 +306,7 @@ fn status_island(s: &mut Scene, state: &Value) {
     s.push(
         Widget::card(
             "status-battery-pill",
-            [150., 10., 112., 54.],
+            [150., 12., 112., 48.],
             "dock.battery-pill",
         )
         .parent(parent),
@@ -315,16 +315,16 @@ fn status_island(s: &mut Scene, state: &Value) {
         .as_f64()
         .filter(|n| available(state, "battery") && n.is_finite() && *n >= 0. && *n <= 100.);
     let battery = &state["battery"]["state"];
-    let suffix = if available(state, "battery") && battery["status"] == "Charging" {
-        if battery["charge_speed"] == "fast" {
-            "-fast-charging"
-        } else {
-            "-charging"
-        }
-    } else if battery["external_power"] == true {
-        "-plugged"
-    } else {
-        ""
+    let suffix = match (
+        battery["status"].as_str(),
+        battery["charge_speed"].as_str(),
+        battery["external_power"].as_bool(),
+    ) {
+        (Some("Charging"), Some("fast"), _) => "-fast-charging",
+        (Some("Charging"), _, _) => "-charging",
+        (Some("Discharging"), _, Some(true)) => "-plugged-discharging",
+        (_, _, Some(true)) => "-plugged",
+        _ => "",
     };
     let icon = format!(
         "ukui-xr-battery-{}{suffix}",
@@ -335,7 +335,7 @@ fn status_island(s: &mut Scene, state: &Value) {
     s.push(
         Widget::icon(
             "status-battery",
-            [158., 14., 30., 24.],
+            [154., 20., 44., 32.],
             &icon,
             "dock.status-icon",
         )
@@ -347,18 +347,9 @@ fn status_island(s: &mut Scene, state: &Value) {
     s.push(
         Widget::text(
             "status-battery-percent",
-            [198., 13., 64., 24.],
+            [201., 12., 61., 48.],
             &label,
             "taskbar.status",
-        )
-        .parent(parent),
-    );
-    s.push(
-        Widget::text(
-            "status-battery-state",
-            [158., 39., 104., 24.],
-            &battery_label(state),
-            "taskbar.caption",
         )
         .parent(parent),
     );
