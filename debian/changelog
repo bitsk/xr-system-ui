@@ -1,3 +1,9 @@
+xr-system-ui (0.3.6) unstable; urgency=medium
+
+  * Use shared Shell window controls for the spatial keyboard.
+
+ -- bits <bigbits@hackx.cc>  Mon, 23 Nov 2026 19:20:19 +0800
+
 xr-system-ui (0.3.5) unstable; urgency=medium
 
   * Show whether the hand service is running or paused in controller mode.

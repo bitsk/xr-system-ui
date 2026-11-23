@@ -129,7 +129,7 @@ fn spatial(
     logical: [f32; 2],
     size: [f32; 2],
     position: [f32; 3],
-    _rotation: [f32; 3],
+    window_controls: Option<&str>,
 ) -> String {
     // Legacy design offsets become explicit horizon angles at the component boundary.
     let delta = [position[0], position[1] - 1.6, position[2]];
@@ -139,6 +139,9 @@ fn spatial(
     let distance = horizontal.hypot(delta[1]).clamp(0.6, 4.);
     let mut group = Widget::horizon_panel(id, logical, size, yaw, pitch, distance);
     group.style_id = "panel.background".into();
+    if let Some(panel) = window_controls {
+        group.action_id = format!("{}{panel}", xr_shell_protocols::PANEL_WINDOW_CONTROLS);
+    }
     s.push(group);
     let background = format!("{id}-background");
     s.push(
@@ -922,30 +925,10 @@ fn keyboard(s: &mut Scene, state: &Value, page: KeyboardPage) {
     let p = spatial(
         s,
         "keyboard-panel",
-        [1000., 334.],
-        [1.053, 0.351702],
+        [1000., 280.],
+        [1.053, 0.29484],
         [0., 1.27, -1.62],
-        [16.5, 0., 0.],
-    );
-    s.push(
-        Widget::button(
-            "keyboard-drag",
-            [340., 278., 320., 48.],
-            "拖动键盘",
-            xr_shell_protocols::PANEL_MOVE_ACTION,
-            "button.secondary",
-        )
-        .parent(&p),
-    );
-    s.push(
-        Widget::button(
-            "keyboard-scale",
-            [832., 278., 144., 48.],
-            "缩放 ↘",
-            xr_shell_protocols::PANEL_SCALE_ACTION,
-            "button.secondary",
-        )
-        .parent(&p),
+        Some("keyboard"),
     );
     text(
         s,
@@ -1010,15 +993,6 @@ fn keyboard(s: &mut Scene, state: &Value, page: KeyboardPage) {
         "EN",
         "ime:keyboard-us",
         available(state, "ime"),
-    );
-    button(
-        s,
-        &p,
-        "keyboard-close",
-        [930., 8., 48., 32.],
-        "×",
-        "ui:keyboard",
-        true,
     );
     if page == KeyboardPage::Letters {
         for (row, letters) in ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]
@@ -1130,7 +1104,7 @@ fn notifications(s: &mut Scene, state: &Value, notices: &[Notice]) {
         [600., 340.],
         [0.60, 0.34],
         [0., 1.69, -1.78],
-        [0., 0., 0.],
+        None,
     );
     text(
         s,
@@ -1217,7 +1191,7 @@ fn clipboard_panel(s: &mut Scene, clipboard: Option<&str>) {
         [600., 300.],
         [0.60, 0.30],
         [-1.18, 1.6, -1.74],
-        [0., 18., 0.],
+        None,
     );
     text(
         s,
