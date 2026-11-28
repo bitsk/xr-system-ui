@@ -1,3 +1,9 @@
+xr-system-ui (0.3.7) unstable; urgency=medium
+
+  * Avoid repeated idle scene work and batch UKUI theme queries.
+
+ -- bits <bigbits@hackx.cc>  Sat, 28 Nov 2026 20:57:51 +0800
+
 xr-system-ui (0.3.6) unstable; urgency=medium
 
   * Use shared Shell window controls for the spatial keyboard.

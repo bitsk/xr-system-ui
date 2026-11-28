@@ -337,7 +337,7 @@ async fn run() -> Result<()> {
     let worker = std::thread::spawn(move || {
         let mut next_probe = Instant::now();
         while !stopped.load(Ordering::Relaxed) {
-            match receiver.recv_timeout(Duration::from_millis(100)) {
+            match receiver.recv_timeout(next_probe.saturating_duration_since(Instant::now())) {
                 Ok(work) => {
                     let wifi = matches!(&work, Work::Wifi(_));
                     let result = match work {
@@ -407,6 +407,10 @@ async fn scene_loop(
     let mut pending = false;
     let mut sent_scene = Value::Null;
     let mut scene_dirty = true;
+    let mut rebuild_pending = false;
+    let mut notice_revision = 0;
+    let mut notification_count = 0;
+    let mut notices = Vec::new();
     let mut node_ids = BTreeSet::new();
     let mut widgets = BTreeMap::<String, Widget>::new();
     let mut interactions = BTreeMap::<String, InteractionState>::new();
@@ -420,18 +424,10 @@ async fn scene_loop(
         if let Some(server) = server {
             server.expire().await?;
         }
-        let all_notices = server.map(|s| s.store.snapshot()).unwrap_or_default();
-        let notification_count = all_notices.len();
-        // Keep metadata below the negotiated message limit even when notices
-        // contain their maximum body/action payloads. The D-Bus store retains all.
-        let notices = all_notices
-            .into_iter()
-            .rev()
-            .take(2)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect::<Vec<_>>();
+        if let Some(preview) = server.and_then(|s| s.store.updated_preview(&mut notice_revision)) {
+            (notification_count, notices) = preview;
+            scene_dirty = true;
+        }
         while let Ok(update) = updates.try_recv() {
             if update["type"] == "probe" {
                 state = update["state"].clone();
@@ -487,33 +483,36 @@ async fn scene_loop(
                 scene_dirty = true;
             }
         }
-        if !panels.wifi && wifi.selected.is_some() {
-            wifi.back();
-        }
-        if let Some(selected) = &wifi.selected {
-            if let Some(fresh) = wifi::access_points(&state).into_iter().find(|ap| {
-                ap.device == selected.device
-                    && ap.ssid_bytes == selected.ssid_bytes
-                    && ap.key_mgmt == selected.key_mgmt
-            }) {
-                wifi.selected = Some(fresh);
+        if scene_dirty {
+            if !panels.wifi && wifi.selected.is_some() {
+                wifi.back();
             }
+            if let Some(selected) = &wifi.selected {
+                if let Some(fresh) = wifi::access_points(&state).into_iter().find(|ap| {
+                    ap.device == selected.device
+                        && ap.ssid_bytes == selected.ssid_bytes
+                        && ap.key_mgmt == selected.key_mgmt
+                }) {
+                    wifi.selected = Some(fresh);
+                }
+            }
+            let mut system = state.clone();
+            system["notifications"] = json!({"available":server.is_some(),"owned_in_isolated_bus":server.is_some(),"count":notification_count,"entries":notices});
+            system["clipboard"] = json!({"available":clipboard.is_some(),"mime_type":"text/plain;charset=utf-8","characters":clipboard.as_ref().map(|s|s.chars().count()),"text_preview":clipboard.as_ref().map(|s|s.chars().take(256).collect::<String>())});
+            system["workspace"] =
+                json!({"available":active_workspace.is_some(),"active_workspace":active_workspace});
+            system["taskbar"] = json!({"available":true,"mode":taskbar_mode});
+            system["panels"] = json!({"control":panels.control,"keyboard":panels.keyboard,"notifications":panels.notifications,"clipboard":panels.clipboard,"details":panels.details,"wifi":panels.wifi,"keyboard_page":match panels.keyboard_page {scene::KeyboardPage::Letters => "letters",scene::KeyboardPage::Symbols => "symbols",scene::KeyboardPage::Chinese => "chinese"}});
+            system["wifi_ui"] = json!({"busy":wifi.busy,"selected":wifi.selected.as_ref().map(|ap|&ap.id),"editing":wifi.editing,"message":wifi.message});
+            if system != last_system {
+                client.send("SystemState", system.clone(), &[])?;
+                write_state(&o.state_file, &system)?;
+                last_system = system;
+            }
+            rebuild_pending = true;
+            scene_dirty = false;
         }
-        let mut system = state.clone();
-        system["notifications"] = json!({"available":server.is_some(),"owned_in_isolated_bus":server.is_some(),"count":notification_count,"entries":notices});
-        system["clipboard"] = json!({"available":clipboard.is_some(),"mime_type":"text/plain;charset=utf-8","characters":clipboard.as_ref().map(|s|s.chars().count()),"text_preview":clipboard.as_ref().map(|s|s.chars().take(256).collect::<String>())});
-        system["workspace"] =
-            json!({"available":active_workspace.is_some(),"active_workspace":active_workspace});
-        system["taskbar"] = json!({"available":true,"mode":taskbar_mode});
-        system["panels"] = json!({"control":panels.control,"keyboard":panels.keyboard,"notifications":panels.notifications,"clipboard":panels.clipboard,"details":panels.details,"wifi":panels.wifi,"keyboard_page":match panels.keyboard_page {scene::KeyboardPage::Letters => "letters",scene::KeyboardPage::Symbols => "symbols",scene::KeyboardPage::Chinese => "chinese"}});
-        system["wifi_ui"] = json!({"busy":wifi.busy,"selected":wifi.selected.as_ref().map(|ap|&ap.id),"editing":wifi.editing,"message":wifi.message});
-        if system != last_system {
-            client.send("SystemState", system.clone(), &[])?;
-            write_state(&o.state_file, &system)?;
-            last_system = system;
-            scene_dirty = true;
-        }
-        if scene_dirty && !pending {
+        if rebuild_pending && !pending {
             let built = scene::build(
                 &last_system,
                 &notices,
@@ -550,7 +549,7 @@ async fn scene_loop(
                 sent_scene = model;
                 node_ids = fresh;
             }
-            scene_dirty = false;
+            rebuild_pending = false;
         }
         if let Some(packet) = client.recv(30)? {
             let m = packet.message;
@@ -789,21 +788,6 @@ async fn scene_loop(
                 }
                 _ => {}
             }
-        }
-        // Notice changes are not generated by OS-probe workers.
-        let now_notices = server.map(|s| s.store.snapshot()).unwrap_or_default();
-        if serde_json::to_value(
-            &now_notices
-                .into_iter()
-                .rev()
-                .take(2)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>(),
-        )? != serde_json::to_value(&notices)?
-        {
-            scene_dirty = true;
         }
     }
     Ok(())

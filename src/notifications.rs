@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -31,10 +31,27 @@ pub struct Notice {
 pub struct NoticeStore {
     pub entries: Mutex<BTreeMap<u32, Notice>>,
     next: AtomicU32,
+    revision: AtomicU64,
 }
 impl NoticeStore {
-    pub fn snapshot(&self) -> Vec<Notice> {
-        self.entries.lock().unwrap().values().cloned().collect()
+    pub fn updated_preview(&self, revision: &mut u64) -> Option<(usize, Vec<Notice>)> {
+        let current = self.revision.load(Ordering::Acquire);
+        if *revision == current {
+            return None;
+        }
+        let entries = self.entries.lock().unwrap();
+        *revision = self.revision.load(Ordering::Relaxed);
+        let mut preview: Vec<_> = entries.values().rev().take(2).cloned().collect();
+        preview.reverse();
+        Some((entries.len(), preview))
+    }
+    fn remove(&self, id: u32) -> bool {
+        let mut entries = self.entries.lock().unwrap();
+        if entries.remove(&id).is_none() {
+            return false;
+        }
+        self.revision.fetch_add(1, Ordering::Release);
+        true
     }
 }
 struct Notifications {
@@ -116,6 +133,7 @@ impl Notifications {
                 deadline,
             },
         );
+        self.store.revision.fetch_add(1, Ordering::Release);
         println!("XR_NOTIFICATION_RECEIVED={id}");
         Ok(id)
     }
@@ -124,7 +142,7 @@ impl Notifications {
         id: u32,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
-        let removed = self.store.entries.lock().unwrap().remove(&id).is_some();
+        let removed = self.store.remove(id);
         if removed {
             Self::notification_closed(&emitter, id, 3).await?;
         }
@@ -193,20 +211,29 @@ impl NotificationServer {
         Ok(Self { connection, store })
     }
     pub async fn expire(&self) -> Result<()> {
-        let expired: Vec<u32> = self
-            .store
-            .snapshot()
-            .into_iter()
-            .filter(|n| n.deadline.is_some_and(|t| t <= Instant::now()))
-            .map(|n| n.id)
-            .collect();
+        let now = Instant::now();
+        let mut expired = Vec::new();
+        {
+            let mut entries = self.store.entries.lock().unwrap();
+            entries.retain(|&id, notice| {
+                if notice.deadline.is_some_and(|deadline| deadline <= now) {
+                    expired.push(id);
+                    return false;
+                }
+                true
+            });
+            if !expired.is_empty() {
+                self.store.revision.fetch_add(1, Ordering::Release);
+            }
+        }
         for id in expired {
-            self.dismiss(id, 1).await?;
+            Notifications::notification_closed(&SignalEmitter::new(&self.connection, PATH)?, id, 1)
+                .await?;
         }
         Ok(())
     }
     pub async fn dismiss(&self, id: u32, reason: u32) -> Result<()> {
-        let removed = self.store.entries.lock().unwrap().remove(&id).is_some();
+        let removed = self.store.remove(id);
         if removed {
             Notifications::notification_closed(
                 &SignalEmitter::new(&self.connection, PATH)?,

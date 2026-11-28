@@ -19,12 +19,6 @@ pub fn command(program: &str, args: &[&str]) -> Result<String> {
     );
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
-fn quoted(raw: String) -> String {
-    raw.trim().trim_matches('\'').trim_matches('"').to_string()
-}
-fn setting(schema: &str, key: &str) -> Result<String> {
-    Ok(quoted(command("gsettings", &["get", schema, key])?))
-}
 fn capability(result: Result<Value>) -> Value {
     match result {
         Ok(state) => json!({"available":true,"state":state}),
@@ -33,12 +27,20 @@ fn capability(result: Result<Value>) -> Value {
 }
 
 pub fn theme() -> Result<Value> {
-    let name = setting("org.ukui.style", "style-name")?;
-    Ok(json!({"backend":"GSettings org.ukui.style","name":name,
-        "font":setting("org.ukui.style","system-font")?,
-        "font_size":setting("org.ukui.style","system-font-size")?,
-        "accent":setting("org.ukui.style","theme-color")?,
-        "icon_theme":setting("org.ukui.style","icon-theme-name")?}))
+    let settings = command("gsettings", &["list-recursively", "org.ukui.style"])?;
+    let value = |key: &str| -> Result<&str> {
+        settings
+            .lines()
+            .filter_map(|line| line.strip_prefix("org.ukui.style ")?.split_once(' '))
+            .find(|(name, _)| *name == key)
+            .map(|(_, raw)| raw.trim().trim_matches('\'').trim_matches('"'))
+            .with_context(|| format!("missing org.ukui.style setting {key}"))
+    };
+    Ok(
+        json!({"backend":"GSettings org.ukui.style","name":value("style-name")?,
+        "font":value("system-font")?, "font_size":value("system-font-size")?,
+        "accent":value("theme-color")?, "icon_theme":value("icon-theme-name")?}),
+    )
 }
 pub fn volume() -> Result<Value> {
     let default = command("pactl", &["get-default-sink"])?;
