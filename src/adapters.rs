@@ -316,17 +316,25 @@ async fn notification_owner(bus: &DBusProxy<'_>) -> Result<Value> {
     };
     Ok(json!({"owner":owner,"claim_requested":false}))
 }
+async fn bus_read<T>(query: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    timeout(Duration::from_secs(3), query)
+        .await
+        .context("session bus probe timed out")?
+}
 async fn session_probes(connection: Option<&Connection>) -> Result<(Value, Value)> {
     let local;
     let bus = match connection {
         Some(bus) => bus,
         None => {
-            local = Connection::session().await?;
+            local = bus_read(async { Ok(Connection::session().await?) }).await?;
             &local
         }
     };
-    let daemon = DBusProxy::new(bus).await?;
-    let (input, notifications) = tokio::join!(ime(bus, &daemon), notification_owner(&daemon));
+    let daemon = bus_read(async { Ok(DBusProxy::new(bus).await?) }).await?;
+    let (input, notifications) = tokio::join!(
+        bus_read(ime(bus, &daemon)),
+        bus_read(notification_owner(&daemon))
+    );
     Ok((capability(input), capability(notifications)))
 }
 async fn xr_command(args: &[&str]) -> Result<Value> {
@@ -382,18 +390,10 @@ async fn xr_controls() -> Result<Value> {
     Ok(state)
 }
 pub async fn probe(session: Option<&Connection>) -> Value {
-    let (input, notifications) =
-        match timeout(Duration::from_secs(3), session_probes(session)).await {
-            Ok(Ok(states)) => states,
-            failure => {
-                let message = match failure {
-                    Ok(Err(error)) => format!("{error:#}"),
-                    _ => "session bus probe timed out".to_owned(),
-                };
-                let unavailable = json!({"available":false,"error":message});
-                (unavailable.clone(), unavailable)
-            }
-        };
+    let (input, notifications) = session_probes(session).await.unwrap_or_else(|error| {
+        let unavailable = capability(Err(error));
+        (unavailable.clone(), unavailable)
+    });
     json!({"xr":capability(xr_controls().await),"theme":capability(theme().await),"volume":capability(volume().await),
         "network":capability(network().await),"battery":capability(battery()),"ime":input,
         "notifications":notifications,
