@@ -55,23 +55,10 @@ impl Request {
         }
     }
 }
-fn run<T: Send>(seconds: u64, future: impl Future<Output = Result<T>> + Send) -> Result<T> {
-    // probe/action CLI entry points also run inside Tokio; do not nest runtimes.
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()?
-                    .block_on(async {
-                        tokio::time::timeout(Duration::from_secs(seconds), future)
-                            .await
-                            .context("网络操作超时，请重试")?
-                    })
-            })
-            .join()
-            .map_err(|_| anyhow::anyhow!("网络工作线程退出"))?
-    })
+async fn run<T>(seconds: u64, future: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(Duration::from_secs(seconds), future)
+        .await
+        .context("网络操作超时，请重试")?
 }
 async fn proxy<'a>(bus: &'a Connection, path: &'a str, interface: &str) -> Result<Proxy<'a>> {
     Ok(Proxy::new(bus, NM, path, interface.to_owned()).await?)
@@ -172,8 +159,8 @@ fn deduplicate(aps: Vec<AccessPoint>) -> Vec<AccessPoint> {
     aps
 }
 
-pub fn snapshot() -> Result<Value> {
-    run(8, async { snapshot_on(&Connection::system().await?).await })
+pub async fn snapshot() -> Result<Value> {
+    run(8, async { snapshot_on(&Connection::system().await?).await }).await
 }
 async fn snapshot_on(bus: &Connection) -> Result<Value> {
     let mut general = properties(bus, ROOT, NM).await?;
@@ -299,7 +286,7 @@ async fn snapshot_on(bus: &Connection) -> Result<Value> {
     )
 }
 
-pub fn execute(request: Request) -> Result<Value> {
+pub async fn execute(request: Request) -> Result<Value> {
     let name = request.name();
     // Bound the whole D-Bus operation, including activation/scan observation.
     let result = run(40, async {
@@ -448,7 +435,8 @@ pub fn execute(request: Request) -> Result<Value> {
             }
         }
         Ok(json!({"action":name,"observed":snapshot_on(&bus).await?}))
-    });
+    })
+    .await;
     // Never forward arbitrary service error text: it may contain connection settings.
     result.map_err(|e| {
         let message = e.to_string();

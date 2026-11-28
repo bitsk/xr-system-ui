@@ -1,3 +1,10 @@
+xr-system-ui (0.3.8) unstable; urgency=medium
+
+  * Use the session bus for input-method and notification probes, and cancel
+    the system worker and its subprocesses when the scene ends.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 06:29:37 +0800
+
 xr-system-ui (0.3.7) unstable; urgency=medium
 
   * Avoid repeated idle scene work and batch UKUI theme queries.

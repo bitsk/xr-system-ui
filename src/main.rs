@@ -25,7 +25,7 @@ enum Work {
     System(String, Option<String>),
     Wifi(network::Request),
 }
-struct Requests(mpsc::Sender<Work>);
+struct Requests(tokio::sync::mpsc::UnboundedSender<Work>);
 impl Requests {
     fn send(&self, (name, value): (String, Option<String>)) -> Result<()> {
         self.0
@@ -299,7 +299,10 @@ async fn main() -> Result<()> {
 async fn run() -> Result<()> {
     let o = options()?;
     if o.mode == "probe" {
-        println!("{}", serde_json::to_string_pretty(&adapters::probe())?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&adapters::probe(None).await)?
+        );
         return Ok(());
     }
     if o.mode == "action" {
@@ -311,7 +314,7 @@ async fn run() -> Result<()> {
                 o.value.as_deref().context("action value required")?,
             )
         } else {
-            adapters::action(name, o.value.as_deref())
+            adapters::action(name, o.value.as_deref()).await
         };
         match &result {
             Ok(value) => println!("{}", json!({"success":true,"result":value})),
@@ -331,54 +334,42 @@ async fn run() -> Result<()> {
     ctrlc::set_handler(move || {
         signal.store(true, Ordering::Relaxed);
     })?;
-    let (requests, receiver) = mpsc::channel::<Work>();
+    let (requests, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Work>();
     let (updates, events) = mpsc::channel::<Value>();
-    let stopped = quit.clone();
-    let worker = std::thread::spawn(move || {
-        let mut next_probe = Instant::now();
-        while !stopped.load(Ordering::Relaxed) {
-            match receiver.recv_timeout(next_probe.saturating_duration_since(Instant::now())) {
-                Ok(work) => {
-                    let wifi = matches!(&work, Work::Wifi(_));
+    let bus = server.as_ref().map(|server| server.connection.clone());
+    let worker = tokio::spawn(async move {
+        let mut next_probe = tokio::time::Instant::now();
+        loop {
+            let update = tokio::select! {
+                work = receiver.recv() => {
+                    let Some(work) = work else { break };
+                    let wifi = matches!(work, Work::Wifi(_));
                     let result = match work {
-                        Work::System(name, value) => adapters::action(&name, value.as_deref()),
-                        Work::Wifi(request) => network::execute(request),
+                        Work::System(name, value) => adapters::action(&name, value.as_deref()).await,
+                        Work::Wifi(request) => network::execute(request).await,
                     };
-                    let update = match result {
-                        Ok(value) => {
-                            json!({"type":if wifi {"wifi"} else {"action"},"success":true,"result":value})
-                        }
-                        Err(e) => {
-                            json!({"type":if wifi {"wifi"} else {"action"},"success":false,"error":format!("{e:#}")})
-                        }
-                    };
-                    if updates.send(update).is_err() {
-                        break;
+                    next_probe = tokio::time::Instant::now();
+                    match result {
+                        Ok(value) => json!({"type":if wifi {"wifi"} else {"action"},"success":true,"result":value}),
+                        Err(e) => json!({"type":if wifi {"wifi"} else {"action"},"success":false,"error":format!("{e:#}")}),
                     }
-                    next_probe = Instant::now();
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-            if Instant::now() >= next_probe {
-                if updates
-                    .send(json!({"type":"probe","state":adapters::probe()}))
-                    .is_err()
-                {
-                    break;
+                _ = tokio::time::sleep_until(next_probe) => {
+                    let state = adapters::probe(bus.as_ref()).await;
+                    next_probe = tokio::time::Instant::now() + Duration::from_secs(2);
+                    json!({"type":"probe","state":state})
                 }
-                next_probe = Instant::now() + Duration::from_secs(2);
+            };
+            if updates.send(update).is_err() {
+                break;
             }
         }
     });
     let result = scene_loop(&o, &quit, server.as_ref(), Requests(requests), events).await;
-    quit.store(true, Ordering::Relaxed);
-    let _ = worker.join();
+    worker.abort();
+    let _ = worker.await;
     if let Some(server) = server {
-        server
-            .connection
-            .release_name("org.freedesktop.Notifications")
-            .await?;
+        server.connection.close().await?;
     }
     println!("XR_SYSTEM_UI_CLEANUP=1");
     result

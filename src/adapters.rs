@@ -2,15 +2,16 @@
 //! Real command/service adapters. These run on a worker, never a render thread.
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::process::Command;
+use std::time::Duration;
+use tokio::{process::Command, time::timeout};
+use zbus::{Connection, Proxy, fdo::DBusProxy};
 
-pub fn command(program: &str, args: &[&str]) -> Result<String> {
-    let out = Command::new("timeout")
-        .arg("3")
-        .arg(program)
-        .args(args)
-        .env("LC_ALL", "C")
-        .output()
+async fn command(program: &str, args: &[&str]) -> Result<String> {
+    let mut child = Command::new(program);
+    child.args(args).env("LC_ALL", "C").kill_on_drop(true);
+    let out = timeout(Duration::from_secs(3), child.output())
+        .await
+        .with_context(|| format!("timed out running {program}"))?
         .with_context(|| format!("run {program}"))?;
     ensure!(
         out.status.success(),
@@ -26,8 +27,8 @@ fn capability(result: Result<Value>) -> Value {
     }
 }
 
-pub fn theme() -> Result<Value> {
-    let settings = command("gsettings", &["list-recursively", "org.ukui.style"])?;
+pub async fn theme() -> Result<Value> {
+    let settings = command("gsettings", &["list-recursively", "org.ukui.style"]).await?;
     let value = |key: &str| -> Result<&str> {
         settings
             .lines()
@@ -42,9 +43,10 @@ pub fn theme() -> Result<Value> {
         "accent":value("theme-color")?, "icon_theme":value("icon-theme-name")?}),
     )
 }
-pub fn volume() -> Result<Value> {
-    let default = command("pactl", &["get-default-sink"])?;
-    let sinks: Value = serde_json::from_str(&command("pactl", &["-f", "json", "list", "sinks"])?)?;
+pub async fn volume() -> Result<Value> {
+    let default = command("pactl", &["get-default-sink"]).await?;
+    let sinks: Value =
+        serde_json::from_str(&command("pactl", &["-f", "json", "list", "sinks"]).await?)?;
     let sink = sinks
         .as_array()
         .context("Pulse sink list is not an array")?
@@ -73,8 +75,8 @@ pub fn volume() -> Result<Value> {
         "virtual_sink":virtual_sink,"hardware_audio_verified":false}),
     )
 }
-pub fn network() -> Result<Value> {
-    crate::network::snapshot()
+pub async fn network() -> Result<Value> {
+    crate::network::snapshot().await
 }
 #[derive(serde::Serialize)]
 struct BatteryReading {
@@ -271,136 +273,63 @@ fn battery_at(root: &std::path::Path) -> Result<Value> {
     )
 }
 
-pub fn ime() -> Result<Value> {
-    let owner = running_ime_owner()?;
-    // Use the unique connection name, so a daemon exiting between NameHasOwner
-    // and this query cannot turn a read-only probe into D-Bus activation.
-    let current = tuple_string(command(
-        "gdbus",
-        &[
-            "call",
-            "--session",
-            "--dest",
-            &owner,
-            "--object-path",
-            "/controller",
-            "--method",
-            "org.fcitx.Fcitx.Controller1.CurrentInputMethod",
-        ],
-    )?)?;
+async fn ime_owner(bus: &DBusProxy<'_>) -> Result<String> {
+    Ok(bus
+        .get_name_owner("org.fcitx.Fcitx5".try_into()?)
+        .await?
+        .to_string())
+}
+async fn ime(bus: &Connection, daemon: &DBusProxy<'_>) -> Result<Value> {
+    let owner = ime_owner(daemon).await?;
+    // Query the live unique owner; a disappearing IME must not be activated by a probe.
+    let controller = Proxy::new(
+        bus,
+        owner.as_str(),
+        "/controller",
+        "org.fcitx.Fcitx.Controller1",
+    )
+    .await?;
+    let current: String = controller.call("CurrentInputMethod", &()).await?;
     ensure!(
         !current.is_empty(),
         "Fcitx has no current input method/context"
     );
-    let methods = command(
-        "gdbus",
-        &[
-            "call",
-            "--session",
-            "--dest",
-            &owner,
-            "--object-path",
-            "/controller",
-            "--method",
-            "org.fcitx.Fcitx.Controller1.AvailableInputMethods",
-        ],
-    )?;
+    type InputMethod<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str, &'a str, bool);
+    let methods = controller.call_method("AvailableInputMethods", &()).await?;
+    let body = methods.body();
+    let entries: Vec<InputMethod<'_>> = body.deserialize()?;
     Ok(
         json!({"backend":"Fcitx5 Controller1","current":current,"owner_unique_name":owner,
-        "pinyin_available":methods.contains("'pinyin'"),
-        "text_input_owner":"Wayland seat/text-input/input-method service",
-        "client_preedit_verified":false}),
+        "pinyin_available":entries.iter().any(|entry| entry.0=="pinyin"),
+        "text_input_owner":"Wayland seat/text-input/input-method service","client_preedit_verified":false}),
     )
 }
-fn tuple_string(raw: String) -> Result<String> {
-    let inner = raw
-        .trim()
-        .strip_prefix('(')
-        .and_then(|s| s.strip_suffix(')'))
-        .context("invalid D-Bus string tuple")?
-        .trim()
-        .trim_end_matches(',')
-        .trim();
-    ensure!(
-        inner.len() >= 2
-            && ((inner.starts_with('\'') && inner.ends_with('\''))
-                || (inner.starts_with('"') && inner.ends_with('"'))),
-        "expected D-Bus string result"
-    );
-    Ok(inner[1..inner.len() - 1].to_owned())
+async fn notification_owner(bus: &DBusProxy<'_>) -> Result<Value> {
+    let owner = match bus
+        .get_name_owner("org.freedesktop.Notifications".try_into()?)
+        .await
+    {
+        // Preserve the existing state-file representation of this field.
+        Ok(name) => Some(format!("('{name}',)")),
+        Err(zbus::fdo::Error::NameHasNoOwner(_)) => None,
+        Err(error) => return Err(error.into()),
+    };
+    Ok(json!({"owner":owner,"claim_requested":false}))
 }
-fn running_ime_owner() -> Result<String> {
-    let has = command(
-        "gdbus",
-        &[
-            "call",
-            "--session",
-            "--dest",
-            "org.freedesktop.DBus",
-            "--object-path",
-            "/org/freedesktop/DBus",
-            "--method",
-            "org.freedesktop.DBus.NameHasOwner",
-            "org.fcitx.Fcitx5",
-        ],
-    )?;
-    ensure!(
-        has.trim() == "(true,)",
-        "Fcitx5 is not running on this session bus; start it through the session manager"
-    );
-    let owner = tuple_string(command(
-        "gdbus",
-        &[
-            "call",
-            "--session",
-            "--dest",
-            "org.freedesktop.DBus",
-            "--object-path",
-            "/org/freedesktop/DBus",
-            "--method",
-            "org.freedesktop.DBus.GetNameOwner",
-            "org.fcitx.Fcitx5",
-        ],
-    )?)?;
-    ensure!(owner.starts_with(':'), "invalid Fcitx5 unique bus owner");
-    Ok(owner)
+async fn session_probes(connection: Option<&Connection>) -> Result<(Value, Value)> {
+    let local;
+    let bus = match connection {
+        Some(bus) => bus,
+        None => {
+            local = Connection::session().await?;
+            &local
+        }
+    };
+    let daemon = DBusProxy::new(bus).await?;
+    let (input, notifications) = tokio::join!(ime(bus, &daemon), notification_owner(&daemon));
+    Ok((capability(input), capability(notifications)))
 }
-pub fn notification_owner() -> Result<Value> {
-    let has = command(
-        "gdbus",
-        &[
-            "call",
-            "--session",
-            "--dest",
-            "org.freedesktop.DBus",
-            "--object-path",
-            "/org/freedesktop/DBus",
-            "--method",
-            "org.freedesktop.DBus.NameHasOwner",
-            "org.freedesktop.Notifications",
-        ],
-    )?;
-    if has.contains("true") {
-        let owner = command(
-            "gdbus",
-            &[
-                "call",
-                "--session",
-                "--dest",
-                "org.freedesktop.DBus",
-                "--object-path",
-                "/org/freedesktop/DBus",
-                "--method",
-                "org.freedesktop.DBus.GetNameOwner",
-                "org.freedesktop.Notifications",
-            ],
-        )?;
-        Ok(json!({"owner":owner,"claim_requested":false}))
-    } else {
-        Ok(json!({"owner":null,"claim_requested":false}))
-    }
-}
-fn xr_command(args: &[&str]) -> Result<Value> {
+async fn xr_command(args: &[&str]) -> Result<Value> {
     let configured = std::env::var("XR_SYSTEM_CONTROLS_COMMAND").context(
         "XR controls are owned by the active runtime; no system controls provider configured",
     )?;
@@ -410,11 +339,11 @@ fn xr_command(args: &[&str]) -> Result<Value> {
         !provider.is_empty() && std::path::Path::new(&provider[0]).is_absolute(),
         "XR controls provider requires an absolute executable path"
     );
-    let out = Command::new("timeout")
-        .arg("30")
-        .args(&provider)
-        .args(args)
-        .output()
+    let mut child = Command::new(&provider[0]);
+    child.args(&provider[1..]).args(args).kill_on_drop(true);
+    let out = timeout(Duration::from_secs(30), child.output())
+        .await
+        .context("XR controls timed out")?
         .context("connect XR session controls")?;
     ensure!(
         out.status.success(),
@@ -423,8 +352,8 @@ fn xr_command(args: &[&str]) -> Result<Value> {
     );
     Ok(serde_json::from_slice(&out.stdout).context("decode XR controls response")?)
 }
-fn xr_controls() -> Result<Value> {
-    let mut state = xr_command(&["get"])?;
+async fn xr_controls() -> Result<Value> {
+    let mut state = xr_command(&["get"]).await?;
     ensure!(
         state["session_active"] == true,
         "XR controls are not active"
@@ -452,15 +381,27 @@ fn xr_controls() -> Result<Value> {
     }
     Ok(state)
 }
-pub fn probe() -> Value {
-    json!({"xr":capability(xr_controls()),"theme":capability(theme()),"volume":capability(volume()),
-        "network":capability(network()),"battery":capability(battery()),"ime":capability(ime()),
-        "notifications":capability(notification_owner()),
+pub async fn probe(session: Option<&Connection>) -> Value {
+    let (input, notifications) =
+        match timeout(Duration::from_secs(3), session_probes(session)).await {
+            Ok(Ok(states)) => states,
+            failure => {
+                let message = match failure {
+                    Ok(Err(error)) => format!("{error:#}"),
+                    _ => "session bus probe timed out".to_owned(),
+                };
+                let unavailable = json!({"available":false,"error":message});
+                (unavailable.clone(), unavailable)
+            }
+        };
+    json!({"xr":capability(xr_controls().await),"theme":capability(theme().await),"volume":capability(volume().await),
+        "network":capability(network().await),"battery":capability(battery()),"ime":input,
+        "notifications":notifications,
         "clipboard":{"available":false,"reason":"requires connected private Shell/Wayland selection bridge"},
         "workspace":{"available":false,"reason":"requires Shell snapshot"}})
 }
 
-pub fn action(name: &str, value: Option<&str>) -> Result<Value> {
+pub async fn action(name: &str, value: Option<&str>) -> Result<Value> {
     match name {
         "xr-input" | "xr-hand-tracking" | "xr-passthrough" | "xr-double-tap" => {
             let field = match name {
@@ -470,7 +411,7 @@ pub fn action(name: &str, value: Option<&str>) -> Result<Value> {
                 _ => "double_tap_enabled",
             };
             let value = value.context("XR control requires a value")?;
-            let observed = xr_command(&["set", field, value])?;
+            let observed = xr_command(&["set", field, value]).await?;
             Ok(json!({"action":name,"observed":observed}))
         }
         "theme" => {
@@ -482,8 +423,9 @@ pub fn action(name: &str, value: Option<&str>) -> Result<Value> {
             command(
                 "gsettings",
                 &["set", "org.ukui.style", "style-name", target],
-            )?;
-            let observed = theme()?;
+            )
+            .await?;
+            let observed = theme().await?;
             ensure!(observed["name"] == target, "theme readback mismatch");
             Ok(json!({"action":"theme","requested":target,"observed":observed}))
         }
@@ -496,8 +438,9 @@ pub fn action(name: &str, value: Option<&str>) -> Result<Value> {
             command(
                 "pactl",
                 &["set-sink-volume", "@DEFAULT_SINK@", &format!("{percent}%")],
-            )?;
-            let observed = volume()?;
+            )
+            .await?;
+            let observed = volume().await?;
             ensure!(
                 (observed["percent"].as_f64().context("no observed volume")? - percent).abs() < 0.1,
                 "volume readback mismatch"
@@ -517,8 +460,9 @@ pub fn action(name: &str, value: Option<&str>) -> Result<Value> {
                     "@DEFAULT_SINK@",
                     if target == "true" { "1" } else { "0" },
                 ],
-            )?;
-            let observed = volume()?;
+            )
+            .await?;
+            let observed = volume().await?;
             ensure!(
                 observed["muted"] == (target == "true"),
                 "mute readback mismatch"
@@ -531,18 +475,20 @@ pub fn action(name: &str, value: Option<&str>) -> Result<Value> {
                 ["pinyin", "keyboard-us"].contains(&target),
                 "unsupported input method"
             );
-            running_ime_owner()?;
-            command("fcitx5-remote", &["-s", target])?;
+            let bus = timeout(Duration::from_secs(3), Connection::session()).await??;
+            let daemon = DBusProxy::new(&bus).await?;
+            timeout(Duration::from_secs(3), ime_owner(&daemon)).await??;
+            command("fcitx5-remote", &["-s", target]).await?;
             if target == "pinyin" {
-                command("fcitx5-remote", &["-o"])?;
+                command("fcitx5-remote", &["-o"]).await?;
             }
-            let mut observed = ime()?;
+            let mut observed = timeout(Duration::from_secs(3), ime(&bus, &daemon)).await??;
             for _ in 0..5 {
                 if observed["current"] == target {
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                observed = ime()?;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                observed = timeout(Duration::from_secs(3), ime(&bus, &daemon)).await??;
             }
             ensure!(
                 observed["current"] == target,
@@ -550,7 +496,7 @@ pub fn action(name: &str, value: Option<&str>) -> Result<Value> {
             );
             Ok(json!({"action":"ime","requested":target,"observed":observed}))
         }
-        "refresh" => Ok(json!({"action":"refresh","observed":probe()})),
+        "refresh" => Ok(json!({"action":"refresh","observed":probe(None).await})),
         _ => bail!("unknown system action {name}"),
     }
 }
