@@ -18,7 +18,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use xr_shell_protocols::Client;
+use xr_component_ipc::Client;
 use xr_spatial_kit::{Action, InteractionState, Kind, Phase, PointerEvent, Widget};
 
 enum Work {
@@ -155,6 +155,7 @@ fn connect(o: &Options) -> Result<Client> {
     Client::connect(
         &socket(o)?,
         "system_ui",
+        xr_protocols::Role::ShellChrome,
         &[
             "core.v1",
             "scene.v1",
@@ -670,7 +671,7 @@ async fn scene_loop(
                     } else if action == "launcher-toggle" {
                         let id = client.send(
                             "ComponentIntent",
-                            json!({"role":"dock","panel":"launcher","intent":"toggle"}),
+                            json!({"endpoint":"dock","panel":"launcher","intent":"toggle"}),
                             &[],
                         )?;
                         requests_by_id.insert(id, action.into());

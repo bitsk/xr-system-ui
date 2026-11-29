@@ -115,7 +115,7 @@ target/release/xr-system-ui --help
 dpkg-buildpackage -b -us -uc
 ```
 
-`XR_SHELL_PROTOCOLS_DIR` and `XR_SPATIAL_KIT_DIR` select an explicit source SDK.
+`XR_PROTOCOLS_DIR` and `XR_SPATIAL_KIT_DIR` select an explicit source SDK.
 The aggregate component lock must pin their Git revisions in addition to the
 versions and Cargo lock here. SDKs are build dependencies; no Rust SDK is needed
 on the target at runtime.

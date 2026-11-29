@@ -724,14 +724,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "xr-shell-protocols"
-version = "0.2.0"
+name = "xr-component-ipc"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "libc",
  "serde",
  "serde_json",
+ "xr-protocols",
 ]
+
+[[package]]
+name = "xr-protocols"
+version = "1.0.0"
 
 [[package]]
 name = "xr-spatial-kit"
@@ -751,7 +756,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "xr-shell-protocols",
+ "xr-component-ipc",
+ "xr-protocols",
  "xr-spatial-kit",
  "zbus",
 ]

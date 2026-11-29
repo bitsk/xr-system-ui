@@ -140,7 +140,7 @@ fn spatial(
     let mut group = Widget::horizon_panel(id, logical, size, yaw, pitch, distance);
     group.style_id = "panel.background".into();
     if let Some(panel) = window_controls {
-        group.action_id = format!("{}{panel}", xr_shell_protocols::PANEL_WINDOW_CONTROLS);
+        group.action_id = format!("{}{panel}", xr_protocols::PANEL_WINDOW_CONTROLS);
     }
     s.push(group);
     let background = format!("{id}-background");
