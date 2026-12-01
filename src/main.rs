@@ -2,6 +2,7 @@
 mod adapters;
 mod network;
 mod notifications;
+mod portal;
 mod scene;
 mod wifi;
 use anyhow::{Context, Result, bail, ensure};
@@ -18,7 +19,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use xr_component_ipc::Client;
+use xr_component_ipc::{AetherPreset, AetherTheme, Client};
 use xr_spatial_kit::{Action, InteractionState, Kind, Phase, PointerEvent, Widget};
 
 enum Work {
@@ -133,7 +134,7 @@ fn options() -> Result<Options> {
             "--isolated-notifications" => o.isolated_notifications = true,
             "--help" | "-h" => {
                 println!(
-                    "xr-system-ui probe\nxr-system-ui action theme|volume|mute|ime VALUE\nxr-system-ui action taskbar fixed|follow --socket PATH\nxr-system-ui action workspace|clipboard|text|key VALUE --socket PATH\nxr-system-ui run --socket PATH [--seconds N] [--state-file FILE] [--isolated-notifications]\nNotification ownership requires XR_SYSTEM_UI_ISOLATED_BUS=1 and a private bus."
+                    "xr-system-ui probe\nxr-system-ui action volume|mute|ime VALUE\nxr-system-ui action taskbar fixed|follow --socket PATH\nxr-system-ui action theme|workspace|clipboard|text|key VALUE --socket PATH\nxr-system-ui run --socket PATH [--seconds N] [--state-file FILE] [--isolated-notifications]\nNotification and appearance portal ownership require XR_SYSTEM_UI_ISOLATED_BUS=1 and a private bus."
                 );
                 std::process::exit(0)
             }
@@ -151,10 +152,10 @@ fn socket(o: &Options) -> Result<PathBuf> {
         })
         .context("--socket or XDG_RUNTIME_DIR required")
 }
-fn connect(o: &Options) -> Result<Client> {
+fn connect(o: &Options, endpoint: &str) -> Result<Client> {
     Client::connect(
         &socket(o)?,
-        "system_ui",
+        endpoint,
         xr_protocols::Role::ShellChrome,
         &[
             "core.v1",
@@ -166,6 +167,7 @@ fn connect(o: &Options) -> Result<Client> {
             "input.v1",
             "system.v1",
             "scene.horizon-spawn.v1",
+            "aether.v1",
         ],
     )
 }
@@ -223,8 +225,9 @@ fn action_error(message: &Value) -> Result<()> {
     Ok(())
 }
 fn shell_action(o: &Options, name: &str, value: &str) -> Result<Value> {
-    let mut client = connect(o)?;
+    let mut client = connect(o, &format!("system_ui_cli_{}", std::process::id()))?;
     let (kind, payload, expected) = match name {
+        "theme" => ("SetAetherPreset", json!(value), "AetherTheme"),
         "taskbar" => {
             ensure!(
                 ["fixed", "follow"].contains(&value),
@@ -308,15 +311,16 @@ async fn run() -> Result<()> {
     }
     if o.mode == "action" {
         let name = o.action.as_deref().context("action name required")?;
-        let result = if ["workspace", "clipboard", "text", "key", "taskbar"].contains(&name) {
-            shell_action(
-                &o,
-                name,
-                o.value.as_deref().context("action value required")?,
-            )
-        } else {
-            adapters::action(name, o.value.as_deref()).await
-        };
+        let result =
+            if ["theme", "workspace", "clipboard", "text", "key", "taskbar"].contains(&name) {
+                shell_action(
+                    &o,
+                    name,
+                    o.value.as_deref().context("action value required")?,
+                )
+            } else {
+                adapters::action(name, o.value.as_deref()).await
+            };
         match &result {
             Ok(value) => println!("{}", json!({"success":true,"result":value})),
             Err(e) => println!("{}", json!({"success":false,"error":format!("{e:#}")})),
@@ -383,13 +387,21 @@ async fn scene_loop(
     requests: Requests,
     updates: mpsc::Receiver<Value>,
 ) -> Result<()> {
-    let mut client = connect(o)?;
+    let mut client = connect(o, "system_ui")?;
+    let appearance = match server {
+        Some(server) => Some(portal::AppearancePortal::export(&server.connection).await?),
+        None => None,
+    };
     let preferred_mode = read_taskbar_mode();
     let mut taskbar_request =
         Some(client.send("TaskbarIntent", json!({"mode":preferred_mode}), &[])?);
     let mut taskbar_mode = "fixed".to_string();
     client.send("GetSnapshot", json!({}), &[])?;
     client.send("GetClipboard", json!({}), &[])?;
+    client.send("GetAetherTheme", Value::Null, &[])?;
+    client.send("GetAetherPresets", Value::Null, &[])?;
+    let mut active_theme = None::<AetherTheme>;
+    let mut supported_themes = Vec::<AetherPreset>::new();
     let start = Instant::now();
     let mut state = json!({});
     let mut active_workspace = None;
@@ -489,6 +501,10 @@ async fn scene_loop(
                 }
             }
             let mut system = state.clone();
+            system["aether"] = json!({
+                "active": active_theme.as_ref().map(AetherTheme::id),
+                "supported": supported_themes
+            });
             system["notifications"] = json!({"available":server.is_some(),"owned_in_isolated_bus":server.is_some(),"count":notification_count,"entries":notices});
             system["clipboard"] = json!({"available":clipboard.is_some(),"mime_type":"text/plain;charset=utf-8","characters":clipboard.as_ref().map(|s|s.chars().count()),"text_preview":clipboard.as_ref().map(|s|s.chars().take(256).collect::<String>())});
             system["workspace"] =
@@ -547,6 +563,37 @@ async fn scene_loop(
             let m = packet.message;
             let payload = &m["payload"];
             match m["type"].as_str().unwrap_or("") {
+                "AetherTheme" | "AetherThemeChanged" => {
+                    let theme: Option<AetherTheme> =
+                        serde_json::from_value(m["payload"].clone())
+                            .context("decode the window manager's active Aether theme")?;
+                    if let Some(appearance) = &appearance {
+                        appearance
+                            .set_scheme(theme.as_ref().and_then(AetherTheme::color_scheme))
+                            .await?;
+                    }
+                    if theme != active_theme {
+                        active_theme = theme;
+                        scene_dirty = true;
+                    }
+                    if let Some(id) = m["request_id"].as_str()
+                        && requests_by_id.remove(id).is_some()
+                    {
+                        last_result = format!(
+                            "已切换天象：{}",
+                            active_theme
+                                .as_ref()
+                                .map(AetherTheme::id)
+                                .context("missing theme on accepted switch")?
+                        );
+                        scene_dirty = true;
+                    }
+                }
+                "AetherPresets" => {
+                    supported_themes = serde_json::from_value(m["payload"].clone())
+                        .context("decode the renderer's supported Aether presets")?;
+                    scene_dirty = true;
+                }
                 "SceneApplied" => {
                     revision = payload["revision"]
                         .as_str()
@@ -632,6 +679,9 @@ async fn scene_loop(
                     }
                 }
                 "Error" => {
+                    if let Some(id) = m["request_id"].as_str() {
+                        requests_by_id.remove(id);
+                    }
                     last_result = format!("Shell操作失败：{payload}");
                     eprintln!("XR_SYSTEM_SHELL_ERROR={payload}");
                     scene_dirty = true;
@@ -707,7 +757,8 @@ async fn scene_loop(
                             .context("XR switch state unavailable")?;
                         requests.send((command.into(), Some((!current).to_string())))?;
                     } else if let Some(value) = action.strip_prefix("theme:") {
-                        requests.send(("theme".into(), Some(value.into())))?;
+                        let id = client.send("SetAetherPreset", json!(value), &[])?;
+                        requests_by_id.insert(id, action.into());
                     } else if let Some(value) = action.strip_prefix("ime:") {
                         requests.send(("ime".into(), Some(value.into())))?;
                     } else if action == "volume" {

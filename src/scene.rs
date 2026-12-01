@@ -420,42 +420,38 @@ fn control(s: &mut Scene, state: &Value) {
         "panel",
         "theme-title",
         [28., 88., 400., 30.],
-        "应用外观",
+        "天象",
         false,
     );
-    let theme = field(state, "theme", "name");
-    s.push(
-        Widget::button(
-            "theme-light",
-            [28., 130., 264., 54.],
-            "浅色",
-            "theme:ukui-light",
-            if theme == "ukui-light" {
-                "button.primary"
-            } else {
-                "button.secondary"
-            },
-        )
-        .with_icon("weather-clear")
-        .parent("panel")
-        .enabled(available(state, "theme")),
-    );
-    s.push(
-        Widget::button(
-            "theme-dark",
-            [308., 130., 264., 54.],
-            "深色",
-            "theme:ukui-dark",
-            if theme == "ukui-dark" {
-                "button.primary"
-            } else {
-                "button.secondary"
-            },
-        )
-        .with_icon("weather-clear-night")
-        .parent("panel")
-        .enabled(available(state, "theme")),
-    );
+    let active = state["aether"]["active"].as_str();
+    let supported = state["aether"]["supported"].as_array();
+    for (index, (preset, label)) in [
+        ("qingkong", "晴空"),
+        ("liuxia", "流霞"),
+        ("xingye", "星野"),
+        ("lingtou", "灵透"),
+        ("jingtou", "晶透"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let theme_id = format!("aether.{preset}");
+        s.push(
+            Widget::button(
+                &format!("theme-{preset}"),
+                [28. + 110. * index as f32, 130., 104., 54.],
+                label,
+                &format!("theme:{preset}"),
+                if active == Some(theme_id.as_str()) {
+                    "button.primary"
+                } else {
+                    "button.secondary"
+                },
+            )
+            .parent("panel")
+            .enabled(supported.is_some_and(|themes| themes.iter().any(|theme| theme == preset))),
+        );
+    }
     text(
         s,
         "panel",

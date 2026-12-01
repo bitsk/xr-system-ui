@@ -27,22 +27,6 @@ fn capability(result: Result<Value>) -> Value {
     }
 }
 
-pub async fn theme() -> Result<Value> {
-    let settings = command("gsettings", &["list-recursively", "org.ukui.style"]).await?;
-    let value = |key: &str| -> Result<&str> {
-        settings
-            .lines()
-            .filter_map(|line| line.strip_prefix("org.ukui.style ")?.split_once(' '))
-            .find(|(name, _)| *name == key)
-            .map(|(_, raw)| raw.trim().trim_matches('\'').trim_matches('"'))
-            .with_context(|| format!("missing org.ukui.style setting {key}"))
-    };
-    Ok(
-        json!({"backend":"GSettings org.ukui.style","name":value("style-name")?,
-        "font":value("system-font")?, "font_size":value("system-font-size")?,
-        "accent":value("theme-color")?, "icon_theme":value("icon-theme-name")?}),
-    )
-}
 pub async fn volume() -> Result<Value> {
     let default = command("pactl", &["get-default-sink"]).await?;
     let sinks: Value =
@@ -394,7 +378,7 @@ pub async fn probe(session: Option<&Connection>) -> Value {
         let unavailable = capability(Err(error));
         (unavailable.clone(), unavailable)
     });
-    json!({"xr":capability(xr_controls().await),"theme":capability(theme().await),"volume":capability(volume().await),
+    json!({"xr":capability(xr_controls().await),"volume":capability(volume().await),
         "network":capability(network().await),"battery":capability(battery()),"ime":input,
         "notifications":notifications,
         "clipboard":{"available":false,"reason":"requires connected private Shell/Wayland selection bridge"},
@@ -413,21 +397,6 @@ pub async fn action(name: &str, value: Option<&str>) -> Result<Value> {
             let value = value.context("XR control requires a value")?;
             let observed = xr_command(&["set", field, value]).await?;
             Ok(json!({"action":name,"observed":observed}))
-        }
-        "theme" => {
-            let target = value.context("theme requires ukui-light or ukui-dark")?;
-            ensure!(
-                ["ukui-light", "ukui-dark"].contains(&target),
-                "unsupported UKUI theme"
-            );
-            command(
-                "gsettings",
-                &["set", "org.ukui.style", "style-name", target],
-            )
-            .await?;
-            let observed = theme().await?;
-            ensure!(observed["name"] == target, "theme readback mismatch");
-            Ok(json!({"action":"theme","requested":target,"observed":observed}))
         }
         "volume" => {
             let percent: f64 = value.context("volume requires 0..100")?.parse()?;

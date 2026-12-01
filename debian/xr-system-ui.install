@@ -1,1 +1,3 @@
 target/release/xr-system-ui usr/bin
+portal/xros.portal usr/share/xdg-desktop-portal/portals
+portal/xros-portals.conf usr/share/xdg-desktop-portal

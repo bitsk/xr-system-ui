@@ -12,7 +12,7 @@ commits one final captured value rather than queuing OS writes on every drag.
 ## Spatial layout
 
 The control centre is a compact independent panel. Its default page contains
-application appearance, volume, actual network status and tool toggles. Detailed
+Aether presets, volume, actual network status and tool toggles. Detailed
 IME/workspace state and operation results live on the optional details page.
 Notifications, clipboard and keyboard open independently on demand; the keyboard
 is hidden initially. They remain in the same independent component process and
@@ -35,8 +35,11 @@ matching 3D hit transforms.
 
 Materials and text use Spatial Kit's Qingkong light reference: mist-silver
 panels and ink-blue foreground, with no component-local colour overrides. Shell
-owns the actual material textures, icon tint and capsule/slider rendering. OS
-appearance controls still change the application theme through the real adapter.
+owns the actual material textures, icon tint and capsule/slider rendering. The
+private XROS session portal follows the window manager's committed Aether theme
+and emits `org.freedesktop.portal.Settings.SettingChanged` through the Portal
+frontend. The control centre lists the five presets and enables only those
+advertised by the current renderer.
 Unavailable services remain unavailable rather than producing synthetic states.
 
 The right status island is always present, including when `control=false`.
@@ -89,7 +92,7 @@ Implemented adapters query actual services and report unavailable capabilities:
 
 | Feature | Interface and acceptance boundary |
 | --- | --- |
-| UKUI theme | `org.ukui.style` through GSettings; light/dark write and readback |
+| Aether theme | Window-manager transaction with the active state exported through the XDG Settings portal |
 | Volume/mute | Pulse API through `pactl`; PipeWire Pulse is supported; a virtual sink is labelled explicitly |
 | Network | NetworkManager system D-Bus; actual device/AP/profile state, scan completion, radio readback and connection activation |
 | Notifications | Real `org.freedesktop.Notifications` D-Bus service, close/action signals and expiration; explicit private bus only |
@@ -128,7 +131,7 @@ xr-system-ui run --socket "$XDG_RUNTIME_DIR/xr-desktop/shell.sock" \
   --state-file "$XDG_RUNTIME_DIR/xr-system-state.json"
 xr-system-ui action volume 35
 xr-system-ui action mute true
-xr-system-ui action theme ukui-dark
+xr-system-ui action theme xingye --socket "$XDG_RUNTIME_DIR/xr-desktop/shell.sock"
 xr-system-ui action workspace 1 --socket "$XDG_RUNTIME_DIR/xr-desktop/shell.sock"
 xr-system-ui action clipboard 'UKUI XR' --socket "$XDG_RUNTIME_DIR/xr-desktop/shell.sock"
 ```
