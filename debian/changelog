@@ -1,3 +1,9 @@
+xr-system-ui (0.3.8+lumen5) unstable; urgency=medium
+
+  * Bring the main control card into the binocular reading field.
+
+ -- bits <bigbits@hackx.cc>  Thu, 03 Dec 2026 03:34:20 +0800
+
 xr-system-ui (0.3.8+lumen4) unstable; urgency=medium
 
   * Present the control center as large tiles, a volume capsule and Aether covers.

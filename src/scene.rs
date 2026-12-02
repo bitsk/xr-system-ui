@@ -217,7 +217,11 @@ pub fn build(
             "control-space",
             logical,
             physical,
-            -33.,
+            if panels.xr || panels.details {
+                -33.
+            } else {
+                -10.
+            },
             0.,
             controls::DISTANCE_M,
         ));
