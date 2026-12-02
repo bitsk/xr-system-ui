@@ -102,6 +102,20 @@ impl<'a> AppearancePortal<'a> {
         if self.settings.0.swap(value, Ordering::Relaxed) != value {
             let emitter = SignalEmitter::new(self.connection, PATH)?;
             Settings::setting_changed(&emitter, APPEARANCE, COLOR_SCHEME, value.into()).await?;
+            // GTK 3 Wayland clients read the desktop GTK theme. Serialize
+            // writes with portal transitions and let dconf notify live apps.
+            if let Some(scheme) = scheme {
+                let name = match scheme {
+                    AetherColorScheme::Dark => "Adwaita-dark",
+                    AetherColorScheme::Light => "Adwaita",
+                };
+                let status = tokio::process::Command::new("gsettings")
+                    .args(["set", "org.gnome.desktop.interface", "gtk-theme", name])
+                    .status().await;
+                if !matches!(status, Ok(s) if s.success()) {
+                    eprintln!("GTK desktop appearance update failed");
+                }
+            }
         }
         Ok(())
     }

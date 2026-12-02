@@ -391,8 +391,15 @@ async fn scene_loop(
     updates: mpsc::Receiver<Value>,
 ) -> Result<()> {
     let mut client = connect(o, "system_ui")?;
-    let appearance = match server {
-        Some(server) => Some(portal::AppearancePortal::export(&server.connection).await?),
+    let session_bus = if server.is_none()
+        && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|id| id == "XROS"))
+    {
+        Some(zbus::Connection::session().await?)
+    } else {
+        None
+    };
+    let appearance = match server.map(|s| &s.connection).or(session_bus.as_ref()) {
+        Some(bus) => Some(portal::AppearancePortal::export(bus).await?),
         None => None,
     };
     let preferred_mode = read_taskbar_mode();

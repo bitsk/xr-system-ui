@@ -8,7 +8,7 @@ Rules-Requires-Root: no
 
 Package: xr-system-ui
 Architecture: any
-Depends: ${shlibs:Depends}, ${misc:Depends}, coreutils, xr-desktop-protocol-2
+Depends: ${shlibs:Depends}, ${misc:Depends}, coreutils, libglib2.0-bin, gsettings-desktop-schemas, xr-desktop-protocol-2
 Recommends: libglib2.0-bin, pulseaudio-utils, network-manager, fcitx5, fcitx5-chinese-addons, xr-spatial-style-ukui, xdg-desktop-portal
 Description: UKUI XR control centre, notifications and spatial keyboard
  Independent Rust scene client with real system-service adapters.
