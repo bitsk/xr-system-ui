@@ -503,6 +503,7 @@ async fn scene_loop(
             let mut system = state.clone();
             system["aether"] = json!({
                 "active": active_theme.as_ref().map(AetherTheme::id),
+                "selection_geometry": client.welcome["aether_selection_geometry"] == true,
                 "supported": supported_themes
             });
             system["notifications"] = json!({"available":server.is_some(),"owned_in_isolated_bus":server.is_some(),"count":notification_count,"entries":notices});

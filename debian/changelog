@@ -1,3 +1,9 @@
+xr-system-ui (0.3.8+lumen2) unstable; urgency=medium
+
+  * Reuse the control-centre raster when Direct changes the active Aether preset.
+
+ -- openKylin XR SIG <xr@lists.openkylin.top>  Wed, 02 Dec 2026 12:16:08 +0800
+
 xr-system-ui (0.3.8+lumen1) unstable; urgency=medium
 
   * Stage the system UI from the selected Cargo target.

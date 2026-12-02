@@ -442,7 +442,7 @@ fn control(s: &mut Scene, state: &Value) {
                 [28. + 110. * index as f32, 130., 104., 54.],
                 label,
                 &format!("theme:{preset}"),
-                if active == Some(theme_id.as_str()) {
+                if state["aether"]["selection_geometry"] != true && active == Some(theme_id.as_str()) {
                     "button.primary"
                 } else {
                     "button.secondary"

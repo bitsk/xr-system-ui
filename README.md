@@ -39,7 +39,10 @@ owns the actual material textures, icon tint and capsule/slider rendering. The
 private XROS session portal follows the window manager's committed Aether theme
 and emits `org.freedesktop.portal.Settings.SettingChanged` through the Portal
 frontend. The control centre lists the five presets and enables only those
-advertised by the current renderer.
+advertised by the current renderer. On Direct, the WM positions a selection
+indicator in the existing pass. Switching a preset reuses the control-centre
+raster and updates the portal. Run the private socket regression with
+`dbus-run-session -- python3 tests/aether-panel.py "$CARGO_TARGET_DIR/release"`.
 Unavailable services remain unavailable rather than producing synthetic states.
 
 The right status island is always present, including when `control=false`.
