@@ -1,3 +1,9 @@
+xr-system-ui (0.3.8+lumen1) unstable; urgency=medium
+
+  * Stage the system UI from the selected Cargo target.
+
+ -- openKylin XR SIG <xr@lists.openkylin.top>  Wed, 02 Dec 2026 11:59:40 +0800
+
 xr-system-ui (0.3.8) unstable; urgency=medium
 
   * Use the session bus for input-method and notification probes, and cancel

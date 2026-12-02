@@ -4,10 +4,12 @@ export RUSTFLAGS += --remap-path-prefix=$(abspath $(CURDIR)/..)=/usr/src/openkyl
 ifneq ($(strip $(CARGO_HOME)),)
 export RUSTFLAGS += --remap-path-prefix=$(abspath $(CARGO_HOME))=/usr/src/cargo
 endif
+CARGO_TARGET_DIR ?= $(CURDIR)/target
+export CARGO_TARGET_DIR
 %:
 	dh $@ --buildsystem=none
 override_dh_auto_build:
-	CARGO_TARGET_DIR="$(CURDIR)/target" python3 tools/build.py
+	python3 tools/build.py
 override_dh_auto_test:
 	@echo "System-service and scene interaction acceptance is performed in the isolated guest."
 override_dh_auto_clean:

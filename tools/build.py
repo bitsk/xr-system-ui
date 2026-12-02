@@ -41,6 +41,8 @@ command += ["build","--manifest-path",str(build/"Cargo.toml"),"--offline","--loc
 target=environment.get("XR_CARGO_TARGET")
 if target:command += ["--target",target]
 subprocess.run(command,env=environment,check=True)
-if target:
-    output=root/"target/release";output.mkdir(parents=True,exist_ok=True)
-    shutil.copy2(Path(environment["CARGO_TARGET_DIR"])/target/"release/xr-system-ui",output/"xr-system-ui")
+binary = Path(environment["CARGO_TARGET_DIR"]) / (target or "") / "release/xr-system-ui"
+output = root / "target/release/xr-system-ui"
+if binary.resolve() != output.resolve():
+    output.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(binary, output)
