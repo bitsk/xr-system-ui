@@ -101,6 +101,7 @@ struct Options {
     seconds: u64,
     state_file: Option<PathBuf>,
     isolated_notifications: bool,
+    start_collapsed: bool,
 }
 fn options() -> Result<Options> {
     let mut args = std::env::args().skip(1).peekable();
@@ -117,6 +118,7 @@ fn options() -> Result<Options> {
         seconds: 0,
         state_file: None,
         isolated_notifications: false,
+        start_collapsed: false,
     };
     if o.mode == "action" {
         o.action = args.next();
@@ -131,10 +133,11 @@ fn options() -> Result<Options> {
             "--state-file" => {
                 o.state_file = Some(args.next().context("--state-file needs path")?.into())
             }
+            "--start-collapsed" => o.start_collapsed = true,
             "--isolated-notifications" => o.isolated_notifications = true,
             "--help" | "-h" => {
                 println!(
-                    "xr-system-ui probe\nxr-system-ui action volume|mute|ime VALUE\nxr-system-ui action taskbar fixed|follow --socket PATH\nxr-system-ui action theme|workspace|clipboard|text|key VALUE --socket PATH\nxr-system-ui run --socket PATH [--seconds N] [--state-file FILE] [--isolated-notifications]\nNotification and appearance portal ownership require XR_SYSTEM_UI_ISOLATED_BUS=1 and a private bus."
+                    "xr-system-ui probe\nxr-system-ui action volume|mute|ime VALUE\nxr-system-ui action taskbar fixed|follow --socket PATH\nxr-system-ui action theme|workspace|clipboard|text|key VALUE --socket PATH\nxr-system-ui run --socket PATH [--seconds N] [--state-file FILE] [--isolated-notifications] [--start-collapsed]\nNotification and appearance portal ownership require XR_SYSTEM_UI_ISOLATED_BUS=1 and a private bus."
                 );
                 std::process::exit(0)
             }
@@ -420,7 +423,7 @@ async fn scene_loop(
     let mut interactions = BTreeMap::<String, InteractionState>::new();
     let mut last_system = Value::Null;
     let mut requests_by_id = BTreeMap::<String, String>::new();
-    let mut panels = scene::Panels::default();
+    let mut panels = scene::Panels { control: !o.start_collapsed, ..Default::default() };
     let mut wifi = wifi::Wifi::default();
     while !quit.load(Ordering::Relaxed)
         && (o.seconds == 0 || start.elapsed() < Duration::from_secs(o.seconds))
