@@ -578,26 +578,23 @@ async fn scene_loop(
                     let theme: Option<AetherTheme> =
                         serde_json::from_value(m["payload"].clone())
                             .context("decode the window manager's active Aether theme")?;
-                    if let Some(appearance) = &appearance {
-                        appearance
-                            .set_scheme(theme.as_ref().and_then(AetherTheme::color_scheme))
-                            .await?;
-                    }
-                    if theme != active_theme {
-                        active_theme = theme;
-                        scene_dirty = true;
-                    }
                     if let Some(id) = m["request_id"].as_str()
                         && requests_by_id.remove(id).is_some()
                     {
                         last_result = format!(
                             "已切换天象：{}",
-                            active_theme
-                                .as_ref()
-                                .map(AetherTheme::id)
+                            theme.as_ref().map(AetherTheme::id)
                                 .context("missing theme on accepted switch")?
                         );
                         scene_dirty = true;
+                    } else {
+                        if let Some(appearance) = &appearance {
+                            appearance.set_scheme(theme.as_ref().and_then(AetherTheme::color_scheme)).await?;
+                        }
+                        if theme != active_theme {
+                            active_theme = theme;
+                            scene_dirty = true;
+                        }
                     }
                 }
                 "AetherPresets" => {
