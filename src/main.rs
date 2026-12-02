@@ -420,7 +420,6 @@ async fn scene_loop(
     let mut last_result = "正在探测实际系统接口".to_string();
     let mut revision = 0u64;
     let mut pending = false;
-    let mut hover = xr_spatial_kit::controls::RayHover::default();
     let mut accepted = BTreeMap::new();
     let mut submitted = BTreeMap::new();
     let mut scene_dirty = true;
@@ -533,9 +532,8 @@ async fn scene_loop(
             rebuild_pending = true;
             scene_dirty = false;
         }
-        rebuild_pending |= hover.expire();
         if rebuild_pending && !pending {
-            let mut built = scene::build(
+            let built = scene::build(
                 &last_system,
                 &notices,
                 active_workspace,
@@ -549,7 +547,6 @@ async fn scene_loop(
                     .and_then(|_| widgets.get("volume"))
                     .map(|widget| widget.value.round()),
             );
-            hover.paint(&mut built);
             let (model, fresh) = built.delta(&accepted);
             if !model.is_empty() {
                 widgets = built.widgets
@@ -700,8 +697,6 @@ async fn scene_loop(
                     scene_dirty = true;
                 }
                 "InputEvent" | "Cancel" => {
-                    let target = payload["target_node_id"].as_str().and_then(|id| widgets.get(id));
-                    rebuild_pending |= hover.observe(payload, target, m["type"] == "Cancel");
                     let captured_volume = interactions.get("volume").is_some_and(|s| s.pressed);
                     if (m["type"] == "Cancel" && captured_volume)
                         || (payload["target_node_id"] == "volume"

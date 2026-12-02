@@ -222,12 +222,8 @@ pub fn build(
             controls::DISTANCE_M,
         ));
         s.push(
-            Widget::card(
-                "panel",
-                [0., 0., logical[0], logical[1]],
-                "panel.background",
-            )
-            .parent("control-space"),
+            Widget::card("panel", [0., 0., logical[0], logical[1]], "panel.glass")
+                .parent("control-space"),
         );
         if panels.xr {
             xr_controls(&mut s, state);
@@ -439,12 +435,11 @@ fn control(s: &mut Scene, state: &Value, volume_preview: Option<f32>) {
                 .parent("panel"),
         );
         s.push(
-            controls::centered_label(
+            Widget::text(
                 &format!("{id}-number"),
                 [0., 0., width, ICON_BUTTON],
                 label,
-                15.,
-                "taskbar.number",
+                "number.center",
             )
             .parent(&id),
         );
@@ -639,7 +634,8 @@ fn control(s: &mut Scene, state: &Value, volume_preview: Option<f32>) {
     .into_iter()
     .enumerate()
     {
-        let selected = active.and_then(|id| id.strip_prefix("aether.")) == Some(preset);
+        let selected = state["aether"]["selection_geometry"] != true
+            && active.and_then(|id| id.strip_prefix("aether.")) == Some(preset);
         controls::cover(
             s,
             "panel",

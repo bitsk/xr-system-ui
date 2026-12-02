@@ -117,6 +117,20 @@ with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
         assert sample == (f"aether-selection:theme-{preset}", base[1], base[2])
     print("initial", base, "unchanged raster and UI scene across all transitions")
     subprocess.run(
+        [target / "xr-shellctl", "--socket", wm_socket, "--request", "SetAetherPreset",
+         "--payload", json.dumps("xingye")],
+        capture_output=True, check=True,
+    )
+    wm.stdin.write(b"settle\n")
+    for _ in range(100):
+        settled = current()
+        if settled == ("aether-selection:theme-xingye", base[1] + 1, base[2]):
+            break
+        time.sleep(0.025)
+    else:
+        raise RuntimeError(("settled palette did not repaint once", settled, base))
+    base = settled
+    subprocess.run(
         [
             target / "xr-shellctl",
             "--socket",
