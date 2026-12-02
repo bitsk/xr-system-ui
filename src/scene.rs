@@ -458,9 +458,14 @@ fn control(s: &mut Scene, state: &Value, volume_preview: Option<f32>) {
         ),
         ("control-close", 600., "ukui-xr-close", "ui:control"),
     ] {
-        s.push(
-            controls::icon_button(id, [x, 24., ICON_BUTTON, ICON_BUTTON], icon, action)
-                .parent("panel"),
+        controls::icon_button(
+            s,
+            "panel",
+            id,
+            [x, 24., ICON_BUTTON, ICON_BUTTON],
+            icon,
+            action,
+            true,
         );
     }
 
@@ -634,8 +639,7 @@ fn control(s: &mut Scene, state: &Value, volume_preview: Option<f32>) {
     .into_iter()
     .enumerate()
     {
-        let selected = state["aether"]["selection_geometry"] != true
-            && active.and_then(|id| id.strip_prefix("aether.")) == Some(preset);
+        let selected = active.and_then(|id| id.strip_prefix("aether.")) == Some(preset);
         controls::cover(
             s,
             "panel",
