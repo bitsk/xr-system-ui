@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::notifications::Notice;
 use serde_json::Value;
-use xr_spatial_kit::{Scene, Widget, taskbar};
+use xr_spatial_kit::{Scene, Widget, controls, taskbar};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeyboardPage {
@@ -197,6 +197,7 @@ pub fn build(
     last_result: &str,
     panels: &Panels,
     wifi: &crate::wifi::Wifi,
+    volume_preview: Option<f32>,
 ) -> Scene {
     let mut s = Scene::new(
         [600., 700.],
@@ -207,23 +208,33 @@ pub fn build(
     .with_rotation([0., -18., 0.]);
     status_island(&mut s, state);
     if panels.control && !panels.wifi {
+        let (logical, physical) = if panels.xr || panels.details {
+            ([600., 700.], [0.60, 0.70])
+        } else {
+            ([680., 620.], [0.72, 0.66])
+        };
         s.push(Widget::horizon_panel(
             "control-space",
-            [600., 700.],
-            [0.60, 0.70],
-            -35.,
+            logical,
+            physical,
+            -33.,
             0.,
-            2.1,
+            controls::DISTANCE_M,
         ));
         s.push(
-            Widget::card("panel", [0., 0., 600., 700.], "panel.background").parent("control-space"),
+            Widget::card(
+                "panel",
+                [0., 0., logical[0], logical[1]],
+                "panel.background",
+            )
+            .parent("control-space"),
         );
         if panels.xr {
             xr_controls(&mut s, state);
         } else if panels.details {
             details(&mut s, state, active_workspace, last_result);
         } else {
-            control(&mut s, state);
+            control(&mut s, state, volume_preview);
         }
     }
     if panels.wifi {
@@ -397,201 +408,294 @@ fn battery_label(state: &Value) -> &'static str {
         _ => "未知",
     }
 }
-fn control(s: &mut Scene, state: &Value) {
-    text(
-        s,
-        "panel",
-        "title",
-        [28., 22., 430., 38.],
-        "控制中心",
-        false,
+fn control(s: &mut Scene, state: &Value, volume_preview: Option<f32>) {
+    use controls::{GAP, ICON_BUTTON, MARGIN, TRACK};
+    let settings = "launch:xr-settings.desktop";
+    s.push(
+        Widget::text(
+            "control-title",
+            [MARGIN, 24., 138., 52.],
+            "控制中心",
+            "taskbar.heading",
+        )
+        .parent("panel"),
     );
-    button(
-        s,
-        "panel",
-        "control-close",
-        [516., 20., 56., 44.],
-        "×",
-        "ui:control",
-        true,
-    );
-    text(
-        s,
-        "panel",
-        "theme-title",
-        [28., 88., 400., 30.],
-        "天象",
-        false,
-    );
-    let active = state["aether"]["active"].as_str();
-    let supported = state["aether"]["supported"].as_array();
-    for (index, (preset, label)) in [
-        ("qingkong", "晴空"),
-        ("liuxia", "流霞"),
-        ("xingye", "星野"),
-        ("lingtou", "灵透"),
-        ("jingtou", "晶透"),
+    let headset = state["battery"]["state"]["percent"]
+        .as_f64()
+        .map(|p| format!("头显 {p:.0}%"))
+        .unwrap_or_else(|| "头显 —".into());
+    for (index, (name, label)) in [
+        ("headset", headset.as_str()),
+        ("left", "L —"),
+        ("right", "R —"),
     ]
     .into_iter()
     .enumerate()
     {
-        let theme_id = format!("aether.{preset}");
+        let (x, width) = [(171., 110.), (291., 75.), (376., 75.)][index];
+        let id = format!("power-{name}");
+        s.push(
+            Widget::button(&id, [x, 24., width, ICON_BUTTON], "", settings, "dock.pill")
+                .parent("panel"),
+        );
+        s.push(
+            controls::centered_label(
+                &format!("{id}-number"),
+                [0., 0., width, ICON_BUTTON],
+                label,
+                15.,
+                "taskbar.number",
+            )
+            .parent(&id),
+        );
+    }
+    for (id, x, icon, action) in [
+        (
+            "control-settings",
+            528.,
+            "ukui-xr-status-settings",
+            settings,
+        ),
+        ("control-close", 600., "ukui-xr-close", "ui:control"),
+    ] {
+        s.push(
+            controls::icon_button(id, [x, 24., ICON_BUTTON, ICON_BUTTON], icon, action)
+                .parent("panel"),
+        );
+    }
+
+    let xr = &state["xr"]["state"];
+    let prefs = &xr["preferences"];
+    let active_source = match xr["runtime"]["active_source"].as_str() {
+        Some("hands") => "手势",
+        Some("controllers") => "手柄",
+        _ => "等待输入",
+    };
+    let mode = match prefs["input_mode"].as_str() {
+        Some("auto") => format!("自动 · {active_source}"),
+        Some("hands") => format!("手势 · {active_source}"),
+        Some("controllers") => format!("手柄 · {active_source}"),
+        _ => "未连接".into(),
+    };
+    let passthrough = prefs["passthrough_enabled"]
+        .as_bool()
+        .filter(|_| xr["capabilities"]["passthrough"] == true);
+    let bluetooth = state["bluetooth"]["state"]["powered"].as_bool();
+    let switch = |v| match v {
+        Some(true) => "已开启",
+        Some(false) => "已关闭",
+        None => "不可用",
+    };
+    let follow = state["taskbar"]["mode"] == "follow";
+    let keyboard = state["panels"]["keyboard"] == true;
+    let ssid = state["network"]["state"]["access_points"]
+        .as_array()
+        .and_then(|networks| networks.iter().find(|n| n["connected"] == true))
+        .and_then(|n| n["ssid"].as_str());
+    let network = ssid
+        .map(str::to_owned)
+        .unwrap_or_else(|| network_label(state));
+    let tiles = [
+        (
+            "network-card",
+            "ukui-xr-network",
+            "无线网络",
+            network.as_str(),
+            "wifi:open",
+            true,
+            ssid.is_some(),
+        ),
+        (
+            "passthrough",
+            "xr-passthrough-symbolic",
+            "实景透视",
+            switch(passthrough),
+            "xr-toggle:passthrough",
+            passthrough.is_some(),
+            passthrough == Some(true),
+        ),
+        (
+            "input-mode",
+            "xr-controllers-symbolic",
+            "输入模式",
+            mode.as_str(),
+            "ui:xr",
+            available(state, "xr"),
+            false,
+        ),
+        (
+            "bluetooth",
+            "xr-bluetooth-symbolic",
+            "蓝牙",
+            switch(bluetooth),
+            "bluetooth-toggle",
+            bluetooth.is_some(),
+            bluetooth == Some(true),
+        ),
+        (
+            "taskbar-mode",
+            "xr-follow-symbolic",
+            "任务栏跟随",
+            if follow { "跟随头部" } else { "固定" },
+            if follow {
+                "taskbar:fixed"
+            } else {
+                "taskbar:follow"
+            },
+            true,
+            follow,
+        ),
+        (
+            "keyboard-toggle",
+            "xr-keyboard-symbolic",
+            "空间键盘",
+            if keyboard { "已展开" } else { "已收起" },
+            "ui:keyboard",
+            true,
+            keyboard,
+        ),
+    ];
+    for (i, (id, icon, title, status, action, enabled, on)) in tiles.into_iter().enumerate() {
+        let rect = [
+            MARGIN + (i % 3) as f32 * (196. + GAP),
+            100. + (i / 3) as f32 * 112.,
+            196.,
+            96.,
+        ];
         s.push(
             Widget::button(
-                &format!("theme-{preset}"),
-                [28. + 110. * index as f32, 130., 104., 54.],
-                label,
-                &format!("theme:{preset}"),
-                if state["aether"]["selection_geometry"] != true && active == Some(theme_id.as_str()) {
-                    "button.primary"
-                } else {
-                    "button.secondary"
-                },
+                id,
+                rect,
+                "",
+                action,
+                if on { "tile.active" } else { "tile.surface" },
             )
             .parent("panel")
-            .enabled(supported.is_some_and(|themes| themes.iter().any(|theme| theme == preset))),
+            .enabled(enabled),
         );
-    }
-    text(
-        s,
-        "panel",
-        "audio-title",
-        [28., 220., 300., 30.],
-        "声音",
-        false,
-    );
-    let percent = state["volume"]["state"]["percent"].as_f64().unwrap_or(0.);
-    let muted = state["volume"]["state"]["muted"].as_bool().unwrap_or(false);
-    let volume = if available(state, "volume") {
-        format!("{percent:.0}%")
-    } else {
-        "未连接输出".into()
-    };
-    text(
-        s,
-        "panel",
-        "volume-status",
-        [376., 220., 196., 30.],
-        &volume,
-        true,
-    );
-    s.push(
-        Widget::slider(
-            "volume",
-            [28., 272., 376., 44.],
-            percent as f32,
-            0.,
-            100.,
-            "volume",
-            "slider.primary",
-        )
-        .parent("panel")
-        .enabled(available(state, "volume")),
-    );
-    s.push(
-        Widget::button(
-            "mute",
-            [428., 266., 144., 56.],
-            if muted { "取消静音" } else { "静音" },
-            "mute-toggle",
-            "button.secondary",
-        )
-        .with_icon(if muted {
-            "audio-volume-muted"
-        } else {
-            "audio-volume-high"
-        })
-        .parent("panel")
-        .enabled(available(state, "volume")),
-    );
-    text(
-        s,
-        "panel",
-        "network-title",
-        [28., 362., 400., 30.],
-        "网络",
-        false,
-    );
-    s.push(
-        Widget::button(
-            "network-card",
-            [28., 406., 544., 62.],
-            "",
-            "wifi:open",
-            "button.secondary",
-        )
-        .parent("panel"),
-    );
-    text(
-        s,
-        "network-card",
-        "network-status",
-        [20., 14., 440., 34.],
-        &network_label(state),
-        false,
-    );
-    let mode = state["taskbar"]["mode"].as_str().unwrap_or("fixed");
-    for (id, x, label, selected) in [
-        ("fixed", 28., "固定任务栏", "fixed"),
-        ("follow", 308., "跟随头部", "follow"),
-    ] {
         s.push(
-            Widget::button(
-                &format!("taskbar-{id}"),
-                [x, 482., 264., 48.],
-                label,
-                &format!("taskbar:{selected}"),
-                if mode == selected {
-                    "button.primary"
-                } else {
-                    "button.secondary"
-                },
+            Widget::icon(
+                &format!("{id}-icon"),
+                [16., 32., 32., 32.],
+                icon,
+                "tile.surface",
             )
-            .parent("panel"),
+            .parent(id),
+        );
+        s.push(
+            Widget::text(
+                &format!("{id}-title"),
+                [60., 17., 130., 30.],
+                title,
+                "taskbar.tile-title",
+            )
+            .parent(id),
+        );
+        s.push(
+            Widget::text(
+                &format!("{id}-status"),
+                [60., 50., 124., 26.],
+                status,
+                "taskbar.label",
+            )
+            .parent(id),
         );
     }
-    text(
+
+    let volume = volume_preview
+        .map(f64::from)
+        .or_else(|| state["volume"]["state"]["percent"].as_f64());
+    controls::volume_slider(
         s,
         "panel",
-        "tools-title",
-        [28., 546., 400., 30.],
-        "快捷工具",
-        false,
+        [MARGIN, 330., 624., TRACK],
+        volume,
+        state["volume"]["state"]["muted"].as_bool(),
     );
-    for (id, x, label, action) in [
-        ("keyboard-toggle", 28., "键盘", "ui:keyboard"),
-        ("notifications-toggle", 214., "通知", "ui:notifications"),
-        ("clipboard-toggle", 400., "剪贴板", "ui:clipboard"),
-    ] {
-        button(s, "panel", id, [x, 588., 172., 48.], label, action, true);
+
+    let active = state["aether"]["active"].as_str();
+    let supported = |id: &str| {
+        state["aether"]["supported"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|v| v == id))
+    };
+    let transparent =
+        if supported("jingtou") && (!supported("lingtou") || active == Some("aether.jingtou")) {
+            ("jingtou", "晶透")
+        } else {
+            ("lingtou", "灵透")
+        };
+    for (index, (preset, label)) in [
+        ("qingkong", "晴空"),
+        ("liuxia", "流霞"),
+        ("xingye", "星野"),
+        transparent,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let selected = state["aether"]["selection_geometry"] != true
+            && active.and_then(|id| id.strip_prefix("aether.")) == Some(preset);
+        controls::cover(
+            s,
+            "panel",
+            [MARGIN + index as f32 * 159., 410., 147., 86.],
+            preset,
+            label,
+            selected,
+            supported(preset),
+        );
     }
-    button(
-        s,
-        "panel",
-        "xr-controls-open",
-        [28., 650., 172., 36.],
-        "交互与透视",
-        "ui:xr",
-        true,
-    );
-    button(
-        s,
-        "panel",
-        "details-toggle",
-        [214., 650., 172., 36.],
-        "系统详情",
-        "ui:details",
-        true,
-    );
-    button(
-        s,
-        "panel",
-        "applications",
-        [400., 650., 172., 36.],
-        "应用库",
-        "launcher-toggle",
-        true,
-    );
+    for (index, (id, label, icon, action)) in [
+        (
+            "notifications-toggle",
+            "通知",
+            "xr-notifications-symbolic",
+            "ui:notifications",
+        ),
+        (
+            "clipboard-toggle",
+            "剪贴板",
+            "xr-clipboard-symbolic",
+            "ui:clipboard",
+        ),
+        (
+            "zhiwei",
+            "知微",
+            "xr-zhiwei-crystal-symbolic",
+            "launch:org.openkylin.Zhiwei.desktop",
+        ),
+        (
+            "all-settings",
+            "全部设置",
+            "ukui-xr-status-settings",
+            settings,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rect = [MARGIN + index as f32 * 159., 538., 147., 56.];
+        s.push(Widget::button(id, rect, "", action, "dock.pill").parent("panel"));
+        s.push(
+            Widget::icon(
+                &format!("{id}-icon"),
+                [14., 15., 26., 26.],
+                icon,
+                "tile.surface",
+            )
+            .parent(id),
+        );
+        s.push(
+            Widget::text(
+                &format!("{id}-label"),
+                [50., 0., 92., 56.],
+                label,
+                "taskbar.tile-title",
+            )
+            .parent(id),
+        );
+    }
 }
 fn xr_controls(s: &mut Scene, state: &Value) {
     text(

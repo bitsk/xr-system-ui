@@ -373,13 +373,44 @@ async fn xr_controls() -> Result<Value> {
     }
     Ok(state)
 }
+async fn bluetooth(power: Option<bool>) -> Result<Value> {
+    timeout(Duration::from_secs(3), async {
+        let bus = Connection::system().await?;
+        let manager =
+            Proxy::new(&bus, "org.bluez", "/", "org.freedesktop.DBus.ObjectManager").await?;
+        let objects: zbus::fdo::ManagedObjects = manager.call("GetManagedObjects", &()).await?;
+        let path = objects
+            .iter()
+            .filter(|(_, interfaces)| {
+                interfaces
+                    .keys()
+                    .any(|i| i.as_str() == "org.bluez.Adapter1")
+            })
+            .map(|(path, _)| path.as_str())
+            .min()
+            .context("No Bluetooth adapter")?;
+        let adapter = Proxy::new(&bus, "org.bluez", path, "org.bluez.Adapter1").await?;
+        if let Some(value) = power {
+            adapter.set_property("Powered", value).await?;
+        }
+        let powered: bool = adapter.get_property("Powered").await?;
+        ensure!(
+            power.is_none_or(|requested| requested == powered),
+            "Bluetooth power readback mismatch"
+        );
+        Ok(json!({"powered":powered}))
+    })
+    .await
+    .context("Bluetooth adapter timed out")?
+}
+
 pub async fn probe(session: Option<&Connection>) -> Value {
     let (input, notifications) = session_probes(session).await.unwrap_or_else(|error| {
         let unavailable = capability(Err(error));
         (unavailable.clone(), unavailable)
     });
     json!({"xr":capability(xr_controls().await),"volume":capability(volume().await),
-        "network":capability(network().await),"battery":capability(battery()),"ime":input,
+        "bluetooth":capability(bluetooth(None).await),"network":capability(network().await),"battery":capability(battery()),"ime":input,
         "notifications":notifications,
         "clipboard":{"available":false,"reason":"requires connected private Shell/Wayland selection bridge"},
         "workspace":{"available":false,"reason":"requires Shell snapshot"}})
@@ -387,6 +418,10 @@ pub async fn probe(session: Option<&Connection>) -> Value {
 
 pub async fn action(name: &str, value: Option<&str>) -> Result<Value> {
     match name {
+        "bluetooth" => {
+            let observed = bluetooth(Some(value.context("missing Bluetooth power")?.parse()?)).await?;
+            Ok(json!({"action":name,"observed":observed}))
+        },
         "xr-input" | "xr-hand-tracking" | "xr-passthrough" | "xr-double-tap" => {
             let field = match name {
                 "xr-input" => "input_mode",

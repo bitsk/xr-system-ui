@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use notifications::NotificationServer;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     path::PathBuf,
     sync::{
@@ -168,6 +168,7 @@ fn connect(o: &Options, endpoint: &str) -> Result<Client> {
             "taskbar.v1",
             "snapshot.v1",
             "input.v1",
+            "window.v1",
             "system.v1",
             "scene.horizon-spawn.v1",
             "aether.v1",
@@ -419,13 +420,14 @@ async fn scene_loop(
     let mut last_result = "正在探测实际系统接口".to_string();
     let mut revision = 0u64;
     let mut pending = false;
-    let mut sent_scene = Value::Null;
+    let mut hover = xr_spatial_kit::controls::RayHover::default();
+    let mut accepted = BTreeMap::new();
+    let mut submitted = BTreeMap::new();
     let mut scene_dirty = true;
     let mut rebuild_pending = false;
     let mut notice_revision = 0;
     let mut notification_count = 0;
     let mut notices = Vec::new();
-    let mut node_ids = BTreeSet::new();
     let mut widgets = BTreeMap::<String, Widget>::new();
     let mut interactions = BTreeMap::<String, InteractionState>::new();
     let mut last_system = Value::Null;
@@ -531,8 +533,9 @@ async fn scene_loop(
             rebuild_pending = true;
             scene_dirty = false;
         }
+        rebuild_pending |= hover.expire();
         if rebuild_pending && !pending {
-            let built = scene::build(
+            let mut built = scene::build(
                 &last_system,
                 &notices,
                 active_workspace,
@@ -540,16 +543,16 @@ async fn scene_loop(
                 &last_result,
                 &panels,
                 &wifi,
+                interactions
+                    .get("volume")
+                    .filter(|state| state.pressed)
+                    .and_then(|_| widgets.get("volume"))
+                    .map(|widget| widget.value.round()),
             );
-            let mut ops = built.operations();
-            let fresh: BTreeSet<String> = built.widgets.iter().map(|w| w.id.clone()).collect();
-            for old in node_ids.difference(&fresh) {
-                ops.push(json!({"op":"remove_node","node_id":old}));
-            }
-            let model = json!(ops);
-            if model != sent_scene {
-                widgets = built
-                    .widgets
+            hover.paint(&mut built);
+            let (model, fresh) = built.delta(&accepted);
+            if !model.is_empty() {
+                widgets = built.widgets
                     .into_iter()
                     .map(|mut widget| {
                         if interactions.get(&widget.id).is_some_and(|s| s.pressed) {
@@ -565,8 +568,7 @@ async fn scene_loop(
                 interactions.retain(|id, _| widgets.contains_key(id));
                 client.send("SceneTransaction",json!({"base_revision":revision.to_string(),"revision":(revision+1).to_string(),"operations":model}),&[])?;
                 pending = true;
-                sent_scene = model;
-                node_ids = fresh;
+                submitted = fresh;
             }
             rebuild_pending = false;
         }
@@ -605,6 +607,7 @@ async fn scene_loop(
                     scene_dirty = true;
                 }
                 "SceneApplied" => {
+                    accepted = std::mem::take(&mut submitted);
                     revision = payload["revision"]
                         .as_str()
                         .context("scene revision missing")?
@@ -614,7 +617,7 @@ async fn scene_loop(
                 "SceneRejected" => {
                     revision = payload["revision"].as_str().unwrap_or("0").parse()?;
                     pending = false;
-                    sent_scene = Value::Null;
+                    submitted.clear();
                     scene_dirty = true;
                     last_result = format!("场景未接受：{payload}");
                 }
@@ -697,6 +700,15 @@ async fn scene_loop(
                     scene_dirty = true;
                 }
                 "InputEvent" | "Cancel" => {
+                    let target = payload["target_node_id"].as_str().and_then(|id| widgets.get(id));
+                    rebuild_pending |= hover.observe(payload, target, m["type"] == "Cancel");
+                    let captured_volume = interactions.get("volume").is_some_and(|s| s.pressed);
+                    if (m["type"] == "Cancel" && captured_volume)
+                        || (payload["target_node_id"] == "volume"
+                            && matches!(payload["phase"].as_str(), Some("press" | "drag" | "release")))
+                    {
+                        rebuild_pending = true;
+                    }
                     let Some((action, slider_value)) = input_action(
                         &mut widgets,
                         &mut interactions,
@@ -728,6 +740,12 @@ async fn scene_loop(
                         );
                         taskbar_request =
                             Some(client.send("TaskbarIntent", json!({"mode":mode}), &[])?);
+                    } else if let Some(app_id) = action.strip_prefix("launch:") {
+                        let id = client.send("WindowIntent", json!({"intent":"launch","app_id":app_id}), &[])?;
+                        requests_by_id.insert(id, action.into());
+                    } else if action == "bluetooth-toggle" {
+                        let on = state["bluetooth"]["state"]["powered"].as_bool().context("Bluetooth power unavailable")?;
+                        requests.send(("bluetooth".into(), Some((!on).to_string())))?;
                     } else if action == "launcher-toggle" {
                         let id = client.send(
                             "ComponentIntent",

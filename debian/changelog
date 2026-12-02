@@ -1,3 +1,9 @@
+xr-system-ui (0.3.8+lumen4) unstable; urgency=medium
+
+  * Present the control center as large tiles, a volume capsule and Aether covers.
+
+ -- bits <bigbits@hackx.cc>  Thu, 03 Dec 2026 02:49:44 +0800
+
 xr-system-ui (0.3.8+lumen3) unstable; urgency=medium
 
   * Apply the settled ambient appearance to the GTK and desktop portal preferences.
