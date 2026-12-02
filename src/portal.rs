@@ -106,7 +106,7 @@ impl<'a> AppearancePortal<'a> {
             // writes with portal transitions and let dconf notify live apps.
             if let Some(scheme) = scheme {
                 let name = match scheme {
-                    AetherColorScheme::Dark => "Adwaita-dark",
+                    AetherColorScheme::Dark => "XROS-Adwaita-dark",
                     AetherColorScheme::Light => "Adwaita",
                 };
                 let status = tokio::process::Command::new("gsettings")
