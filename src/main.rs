@@ -574,6 +574,11 @@ async fn scene_loop(
             let m = packet.message;
             let payload = &m["payload"];
             match m["type"].as_str().unwrap_or("") {
+                "AetherColorScheme" => {
+                    if let Some(appearance) = &appearance {
+                        appearance.set_scheme(serde_json::from_value(payload.clone())?).await?;
+                    }
+                }
                 "AetherTheme" | "AetherThemeChanged" => {
                     let theme: Option<AetherTheme> =
                         serde_json::from_value(m["payload"].clone())
@@ -588,9 +593,6 @@ async fn scene_loop(
                         );
                         scene_dirty = true;
                     } else {
-                        if let Some(appearance) = &appearance {
-                            appearance.set_scheme(theme.as_ref().and_then(AetherTheme::color_scheme)).await?;
-                        }
                         if theme != active_theme {
                             active_theme = theme;
                             scene_dirty = true;
