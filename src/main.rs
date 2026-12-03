@@ -345,6 +345,23 @@ async fn run() -> Result<()> {
     })?;
     let (requests, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Work>();
     let (updates, events) = mpsc::channel::<Value>();
+    let controller_updates = updates.clone();
+    let controller_worker = tokio::spawn(async move {
+        let mut previous = Value::Null;
+        loop {
+            let state = match tokio::task::spawn_blocking(|| adapters::controllers(true)).await {
+                Ok(Ok(state)) => state,
+                _ => json!({"available":false,"hands":[]}),
+            };
+            if state != previous {
+                if controller_updates.send(json!({"type":"controllers","state":state})).is_err() {
+                    break;
+                }
+                previous = state;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
     let bus = server.as_ref().map(|server| server.connection.clone());
     let worker = tokio::spawn(async move {
         let mut next_probe = tokio::time::Instant::now();
@@ -364,10 +381,7 @@ async fn run() -> Result<()> {
                     }
                 }
                 _ = tokio::time::sleep_until(next_probe) => {
-                    let mut state = adapters::probe(bus.as_ref()).await;
-                    state["controllers"] = match adapters::controllers(true) {
-                        Ok(v)=>v, Err(e)=>json!({"available":false,"error":e.to_string()})
-                    };
+                    let state = adapters::probe(bus.as_ref()).await;
                     next_probe = tokio::time::Instant::now() + Duration::from_secs(2);
                     json!({"type":"probe","state":state})
                 }
@@ -378,6 +392,7 @@ async fn run() -> Result<()> {
         }
     });
     let result = scene_loop(&o, &quit, server.as_ref(), Requests(requests), events).await;
+    controller_worker.abort();
     worker.abort();
     let _ = worker.await;
     if let Some(server) = server {
@@ -448,7 +463,12 @@ async fn scene_loop(
         }
         while let Ok(update) = updates.try_recv() {
             if update["type"] == "probe" {
+                let hands = state["controllers"].take();
                 state = update["state"].clone();
+                state["controllers"] = hands;
+                scene_dirty = true;
+            } else if update["type"] == "controllers" {
+                state["controllers"] = update["state"].clone();
                 scene_dirty = true;
             } else if update["type"] == "wifi" {
                 wifi.busy = None;

@@ -207,12 +207,55 @@ pub fn build(
     )
     .with_rotation([0., -18., 0.]);
     status_island(&mut s, state);
-    if state["controllers"]["hands"].as_array().is_some_and(|hs| hs.iter().any(|h| h["searching"]==true)) && !panels.control {
-        s.push(Widget::horizon_panel("pair-guide",[570.,154.],[0.68,0.184],0.,4.,controls::DISTANCE_M));
-        s.push(Widget::card("pair-guide-glass",[0.,0.,570.,154.],"panel.glass").parent("pair-guide"));
-        s.push(Widget::icon("pair-guide-icon",[24.,20.,44.,44.],"xr-controllers-symbolic","tile.surface").parent("pair-guide"));
-        for (id,y,text,style) in [("heading",14.,"正在搜索手柄","taskbar.heading"),("keys",65.,"左手柄长按 Menu＋Y，右手柄长按 Home＋B","text.primary"),("release",103.,"手柄振动后松开，等待连接。","text.secondary")] {
-            s.push(Widget::text(&format!("pair-guide-{id}"),[if id=="heading"{82.}else{24.},y,522.,40.],text,style).parent("pair-guide"));
+    if state["controllers"]["hands"]
+        .as_array()
+        .is_some_and(|hs| hs.iter().any(|h| h["searching"] == true))
+    {
+        s.push(Widget::horizon_panel(
+            "pair-guide",
+            [570., 154.],
+            [0.68, 0.184],
+            if panels.control { 20. } else { 0. },
+            4.,
+            controls::DISTANCE_M,
+        ));
+        s.push(
+            Widget::card("pair-guide-glass", [0., 0., 570., 154.], "panel.glass")
+                .parent("pair-guide"),
+        );
+        s.push(
+            Widget::icon(
+                "pair-guide-icon",
+                [24., 20., 44., 44.],
+                "xr-controllers-symbolic",
+                "tile.surface",
+            )
+            .parent("pair-guide"),
+        );
+        for (id, y, text, style) in [
+            ("heading", 14., "正在搜索手柄", "taskbar.heading"),
+            (
+                "keys",
+                65.,
+                "左手柄长按 Menu＋Y，右手柄长按 Home＋B",
+                "text.primary",
+            ),
+            (
+                "release",
+                103.,
+                "手柄振动后松开，等待连接。",
+                "text.secondary",
+            ),
+        ] {
+            s.push(
+                Widget::text(
+                    &format!("pair-guide-{id}"),
+                    [if id == "heading" { 82. } else { 24. }, y, 522., 40.],
+                    text,
+                    style,
+                )
+                .parent("pair-guide"),
+            );
         }
     }
     if panels.control && !panels.wifi {
@@ -259,13 +302,13 @@ pub fn build(
     }
     s
 }
-fn controller_level(hand:&Value, side:usize, compact:bool)->String {
-    let tag=if side==0 {"L"} else {"R"};
+fn controller_level(hand: &Value, side: usize, compact: bool) -> String {
+    let tag = if side == 0 { "L" } else { "R" };
     match hand["percent"].as_u64() {
-        Some(v) => format!("{tag}{}{v}%",if v<=20 {"!"} else {" "}),
-        None if !compact && hand["searching"]==true=>format!("{tag} 搜索"),
-        None if !compact && hand["status"]=="休眠"=>format!("{tag} 休眠"),
-        None=>format!("{tag} —"),
+        Some(v) => format!("{tag}{}{v}%", if v <= 20 { "!" } else { " " }),
+        None if !compact && hand["searching"] == true => format!("{tag} 搜索"),
+        None if !compact && hand["status"] == "休眠" => format!("{tag} 休眠"),
+        None => format!("{tag} —"),
     }
 }
 
@@ -363,20 +406,31 @@ fn status_island(s: &mut Scene, state: &Value) {
             .map(|p| format!("{p:.0}"))
             .unwrap_or_else(|| "unknown".into())
     );
+    let hand_levels = state["controllers"]["hands"].as_array();
+    let measured = hand_levels.is_some_and(|hs| hs.iter().any(|h| h["percent"].is_u64()));
     s.push(
         Widget::icon(
             "status-battery",
-            [154., if state["controllers"]["hands"].as_array().is_some_and(|hs| hs.iter().any(|h|h["percent"].is_u64())) {7.} else {20.}, 44., 32.],
+            [154., if measured { 7. } else { 20. }, 44., 32.],
             &icon,
             "dock.status-icon",
         )
         .parent(parent),
     );
-    let hand_levels=state["controllers"]["hands"].as_array();
-    let measured=hand_levels.is_some_and(|hs| hs.iter().any(|h| h["percent"].is_u64()));
     if measured {
-        let text=(0..2).map(|i| controller_level(&state["controllers"]["hands"][i],i,true)).collect::<Vec<_>>().join("  ");
-        s.push(Widget::text("status-controller-power",[141.,38.,128.,26.],&text,"number.center").parent(parent));
+        let text = (0..2)
+            .map(|i| controller_level(&state["controllers"]["hands"][i], i, true))
+            .collect::<Vec<_>>()
+            .join("  ");
+        s.push(
+            Widget::text(
+                "status-controller-power",
+                [141., 38., 128., 26.],
+                &text,
+                "number.center",
+            )
+            .parent(parent),
+        );
     }
     let label = percent
         .map(|p| format!("{p:.0}%"))
@@ -384,7 +438,12 @@ fn status_island(s: &mut Scene, state: &Value) {
     s.push(
         Widget::text(
             "status-battery-percent",
-            [201., if measured {5.} else {12.}, 61., if measured {34.} else {48.}],
+            [
+                201.,
+                if measured { 5. } else { 12. },
+                61.,
+                if measured { 34. } else { 48. },
+            ],
             &label,
             "taskbar.status",
         )
@@ -448,9 +507,9 @@ fn control(s: &mut Scene, state: &Value, volume_preview: Option<f32>) {
         .as_f64()
         .map(|p| format!("头显 {p:.0}%"))
         .unwrap_or_else(|| "头显 —".into());
-    let hands=&state["controllers"]["hands"];
-    let left=controller_level(&hands[0],0,false);
-    let right=controller_level(&hands[1],1,false);
+    let hands = &state["controllers"]["hands"];
+    let left = controller_level(&hands[0], 0, false);
+    let right = controller_level(&hands[1], 1, false);
     for (index, (name, label)) in [
         ("headset", headset.as_str()),
         ("left", left.as_str()),
@@ -462,8 +521,18 @@ fn control(s: &mut Scene, state: &Value, volume_preview: Option<f32>) {
         let (x, width) = [(171., 110.), (291., 75.), (376., 75.)][index];
         let id = format!("power-{name}");
         s.push(
-            Widget::button(&id, [x, 24., width, ICON_BUTTON], "", settings, "dock.pill")
-                .parent("panel"),
+            Widget::button(
+                &id,
+                [x, 24., width, ICON_BUTTON],
+                "",
+                if index == 0 {
+                    settings
+                } else {
+                    "launch:xr-controller-settings.desktop"
+                },
+                "dock.pill",
+            )
+            .parent("panel"),
         );
         s.push(
             Widget::text(
@@ -1386,4 +1455,40 @@ fn clipboard_panel(s: &mut Scene, clipboard: Option<&str>) {
         "shortcut:paste",
         clipboard.is_some(),
     );
+}
+
+#[cfg(test)]
+mod controller_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn discovery_guide_and_power_follow_receiver_state() {
+        let mut state = json!({"controllers":{"hands":[{"percent":20},{"searching":true}]}});
+        for searching in [true, false] {
+            state["controllers"]["hands"][1]["searching"] = json!(searching);
+            let s = build(
+                &state,
+                &[],
+                None,
+                None,
+                "",
+                &Panels::default(),
+                &Default::default(),
+                None,
+            );
+            assert_eq!(s.widgets.iter().any(|w| w.id == "pair-guide"), searching);
+            assert!(
+                s.widgets
+                    .iter()
+                    .any(|w| w.id == "status-controller-power" && w.text.contains("L!20%"))
+            );
+            let right = s
+                .widgets
+                .iter()
+                .find(|w| w.id == "power-right-number")
+                .unwrap();
+            assert_eq!(right.text, if searching { "R 搜索" } else { "R —" });
+        }
+    }
 }

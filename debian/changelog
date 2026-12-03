@@ -1,4 +1,4 @@
-xr-system-ui (0.3.8+lumen6) unstable; urgency=medium
+xr-system-ui (0.3.8+lumen7) unstable; urgency=medium
 
   * Show controller batteries, low power and bounded discovery instructions.
 
