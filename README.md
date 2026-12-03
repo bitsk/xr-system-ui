@@ -22,7 +22,7 @@ use distinct absolute STAGE panel transforms, rather than a tall debug sheet.
 | --- | --- | --- | --- | --- |
 | Right status island | 340 × 72 | .544 × .1152 | `taskbar::RIGHT_POSITION` | shared reading pitch / inward yaw |
 | Control centre | 600 × 700 | .60 × .70 | `[1.18,1.60,-1.74]` | `[0,-18,0]` |
-| Keyboard | 1000 × 280 | 1.053 × .29484 | `[0,.54,-1.27]` | `[16.5,0,0]` |
+| Keyboard | 1240 × 408 | 1.20 × .395 | `[0,1.27,-1.62]` | horizon-facing, movable |
 | Notifications | 600 × 340 | .60 × .34 | `[0,2.38,-1.78]` | `[0,0,0]` |
 | Clipboard | 600 × 300 | .60 × .30 | `[-1.18,1.60,-1.74]` | `[0,18,0]` |
 
@@ -182,10 +182,11 @@ starts system services, or takes ownership of headset hardware.
 The control scene uses freedesktop icon IDs present in the target theme and
 reserves a 44-pixel volume interaction band, a wider mute button and 44-pixel
 bottom actions for larger semibold labels. Typography, capsule rendering and
-corner tokens remain owned by Shell and Spatial Kit. Keyboard logical size stays
-1000 by 280 with `keyboard.key` styles; its physical
-size is 1.053 by 0.29484 metres at (0, 0.54, -1.27), pitched 16.5 degrees. The
-space key spans 442 logical pixels, equal to five letter keys plus their gaps.
+corner tokens remain owned by Shell and Spatial Kit. The keyboard has 54-pixel keys, a separate inverted-T arrow cluster
+and a bottom grab handle. Shift, Ctrl and Alt latch for the next key. Caps Lock
+stays lit and changes all 26 letter legends. Holding Backspace or an arrow repeats
+the captured action until release or cancellation. The editing row sends Ctrl+A,
+Ctrl+C, Ctrl+V and Ctrl+Z to the focused application.
 
 右状态岛通过 `with_spatial_policy(taskbar::POLICY)` 加入 Shell 的三岛共享
 跟随锚点（需要 Shell 0.2.9 的 `scene.spatial-policy.v1`）。控制中心、键盘和

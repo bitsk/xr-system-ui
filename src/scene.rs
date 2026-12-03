@@ -21,6 +21,7 @@ pub struct Panels {
     pub details: bool,
     pub wifi: bool,
     pub keyboard_page: KeyboardPage,
+    pub keys: crate::keyboard::Modifiers,
 }
 impl Default for Panels {
     fn default() -> Self {
@@ -33,6 +34,7 @@ impl Default for Panels {
             details: false,
             wifi: false,
             keyboard_page: KeyboardPage::Letters,
+            keys: Default::default(),
         }
     }
 }
@@ -292,7 +294,7 @@ pub fn build(
         crate::wifi::build(&mut s, state, wifi);
     }
     if panels.keyboard && !panels.wifi {
-        keyboard(&mut s, state, panels.keyboard_page);
+        keyboard(&mut s, state, panels);
     }
     if panels.notifications {
         notifications(&mut s, state, notices);
@@ -1121,109 +1123,129 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
         );
     }
 }
-fn keyboard(s: &mut Scene, state: &Value, page: KeyboardPage) {
+fn keyboard(s: &mut Scene, state: &Value, panels: &Panels) {
     let p = spatial(
         s,
         "keyboard-panel",
-        [1000., 280.],
-        [1.053, 0.29484],
+        [1240., 408.],
+        [1.20, 0.395],
         [0., 1.27, -1.62],
         Some("keyboard"),
     );
-    text(
-        s,
-        &p,
-        "keyboard-title",
-        [22., 10., 240., 30.],
-        "空间键盘",
-        false,
-    );
-    for (id, x, label, action, selected) in [
-        (
-            "keyboard-letters",
-            300.,
-            "ABC",
-            "keyboard:letters",
-            KeyboardPage::Letters,
-        ),
-        (
-            "keyboard-symbols",
-            414.,
-            "符号",
-            "keyboard:symbols",
-            KeyboardPage::Symbols,
-        ),
-        (
-            "keyboard-chinese",
-            528.,
-            "中文标点",
-            "keyboard:chinese",
-            KeyboardPage::Chinese,
-        ),
-    ] {
-        s.push(
-            Widget::button(
-                id,
-                [x, 8., 104., 32.],
-                label,
-                action,
-                if page == selected {
-                    "button.primary"
-                } else {
-                    "button.secondary"
-                },
-            )
-            .parent(&p),
+    let mut cap = |id: &str, x, y, width, label: &str, action: &str, lit| {
+        let style = if lit {
+            "keyboard.active"
+        } else {
+            "keyboard.key"
+        };
+        s.push(Widget::button(id, [x, y, width, 54.], label, action, style).parent(&p));
+    };
+    let page = panels.keyboard_page;
+    let keys = &panels.keys;
+    for (i, (name, label, action)) in [
+        ("all", "全选", "shortcut:all"),
+        ("copy", "复制", "shortcut:copy"),
+        ("paste", "粘贴", "shortcut:paste"),
+        ("undo", "撤销", "shortcut:undo"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        cap(
+            &format!("keyboard-{name}"),
+            20. + 110. * i as f32,
+            14.,
+            102.,
+            label,
+            action,
+            false,
         );
     }
-    button(
-        s,
-        &p,
-        "keyboard-ime-pinyin",
-        [654., 8., 112., 32.],
-        "拼音",
-        "ime:pinyin",
-        available(state, "ime") && state["ime"]["state"]["pinyin_available"] == true,
-    );
-    button(
-        s,
-        &p,
-        "keyboard-ime-us",
-        [776., 8., 112., 32.],
-        "EN",
-        "ime:keyboard-us",
-        available(state, "ime"),
-    );
+    for (i, (name, label, selected)) in [
+        ("letters", "ABC", KeyboardPage::Letters),
+        ("symbols", "符号", KeyboardPage::Symbols),
+        ("chinese", "中文标点", KeyboardPage::Chinese),
+    ]
+    .iter()
+    .enumerate()
+    {
+        cap(
+            &format!("keyboard-{name}"),
+            640. + 147. * i as f32,
+            14.,
+            139.,
+            label,
+            &format!("keyboard:{name}"),
+            page == *selected,
+        );
+    }
     if page == KeyboardPage::Letters {
-        for (row, letters) in ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]
-            .iter()
-            .enumerate()
+        for (row, (letters, start, left)) in [
+            ("1234567890", 2, 20.),
+            ("qwertyuiop", 16, 124.),
+            ("asdfghjkl", 30, 154.),
+            ("zxcvbnm", 44, 154.),
+        ]
+        .iter()
+        .enumerate()
         {
-            let left = (1000. - letters.len() as f32 * 90.) / 2.;
             for (col, ch) in letters.chars().enumerate() {
-                s.push(
-                    Widget::button(
-                        &format!("key-{ch}"),
-                        [left + col as f32 * 90., 48. + row as f32 * 42., 82., 36.],
-                        &ch.to_ascii_uppercase().to_string(),
-                        &format!("key:{}", [2, 16, 30, 44][row] + col),
-                        "keyboard.key",
-                    )
-                    .parent(&p),
+                let label = if row == 0 && keys.shift {
+                    "!@#$%^&*()".as_bytes()[col] as char
+                } else if keys.uppercase() {
+                    ch.to_ascii_uppercase()
+                } else {
+                    ch
+                };
+                cap(
+                    &format!("key-{ch}"),
+                    left + col as f32 * 73.,
+                    82. + row as f32 * 61.,
+                    66.,
+                    &label.to_string(),
+                    &format!("key:{}", start + col),
+                    false,
                 );
             }
         }
-        for (id, x, label, action) in [
-            ("key-comma", 50., ",", "key:51"),
-            ("key-period", 860., ".", "key:52"),
-        ] {
-            s.push(
-                Widget::button(id, [x, 174., 82., 36.], label, action, "keyboard.key").parent(&p),
+        cap("key-tab", 20., 143., 96., "Tab", "key:15", false);
+        cap(
+            "key-caps",
+            20.,
+            204.,
+            126.,
+            if keys.caps { "● Caps" } else { "Caps" },
+            "modifier:caps",
+            keys.caps,
+        );
+        cap(
+            "key-shift",
+            20.,
+            265.,
+            126.,
+            "Shift",
+            "modifier:shift",
+            keys.shift,
+        );
+        for (i, (name, plain, shifted, code)) in [
+            ("comma", ",", "<", 51),
+            ("period", ".", ">", 52),
+            ("slash", "/", "?", 53),
+        ]
+        .iter()
+        .enumerate()
+        {
+            cap(
+                &format!("key-{name}"),
+                665. + i as f32 * 73.,
+                265.,
+                66.,
+                if keys.shift { shifted } else { plain },
+                &format!("key:{code}"),
+                false,
             );
         }
     } else {
-        // US punctuation uses evdev (including Shift) so keyboard-only clients
-        // and the active IME receive real keys. Chinese punctuation is literal.
         let symbols = [
             ("!", "key:42+2"),
             ("@", "key:42+3"),
@@ -1271,31 +1293,66 @@ fn keyboard(s: &mut Scene, state: &Value, page: KeyboardPage) {
                 .collect()
         };
         for (i, (label, action)) in keys.iter().enumerate() {
-            s.push(
-                Widget::button(
-                    &format!("key-symbol-{i}"),
-                    [
-                        140. + (i % 8) as f32 * 90.,
-                        48. + (i / 8) as f32 * 42.,
-                        82.,
-                        36.,
-                    ],
-                    label,
-                    action,
-                    "keyboard.key",
-                )
-                .parent(&p),
+            cap(
+                &format!("key-symbol-{i}"),
+                20. + (i % 8) as f32 * 105.,
+                82. + (i / 8) as f32 * 61.,
+                98.,
+                label,
+                action,
+                false,
             );
         }
     }
-    for (id, x, w, label, action) in [
-        ("keyboard-copy", 50., 136., "复制", "shortcut:copy"),
-        ("keyboard-space", 194., 442., "空格", "key:57"),
-        ("keyboard-backspace", 644., 142., "退格", "key:14"),
-        ("keyboard-enter", 794., 156., "回车", "key:28"),
+    cap(
+        "key-ctrl",
+        20.,
+        326.,
+        103.,
+        "Ctrl",
+        "modifier:ctrl",
+        keys.ctrl,
+    );
+    cap("key-alt", 131., 326., 96., "Alt", "modifier:alt", keys.alt);
+    cap("keyboard-space", 235., 326., 466., "空格", "key:57", false);
+    cap("keyboard-enter", 709., 326., 184., "Enter", "key:28", false);
+    for (id, x, y, w, label, code) in [
+        ("keyboard-backspace", 922., 82., 298., "Backspace", 14),
+        ("key-esc", 922., 143., 94., "Esc", 1),
+        ("key-home", 1024., 143., 94., "Home", 102),
+        ("key-end", 1126., 143., 94., "End", 107),
+        ("key-delete", 922., 204., 144., "Delete", 111),
+        ("key-up", 1024., 265., 94., "↑", 103),
+        ("key-left", 922., 326., 94., "←", 105),
+        ("key-down", 1024., 326., 94., "↓", 108),
+        ("key-right", 1126., 326., 94., "→", 106),
     ] {
-        s.push(Widget::button(id, [x, 222., w, 40.], label, action, "keyboard.key").parent(&p));
+        cap(id, x, y, w, label, &format!("key:{code}"), false);
     }
+    let pinyin = field(state, "ime", "current") == "pinyin";
+    let target = if pinyin {
+        "ime:keyboard-us"
+    } else {
+        "ime:pinyin"
+    };
+    s.push(
+        Widget::button(
+            "keyboard-ime",
+            [466., 14., 166., 54.],
+            if pinyin {
+                "拼音 → EN"
+            } else {
+                "EN → 拼音"
+            },
+            target,
+            "keyboard.key",
+        )
+        .parent(&p)
+        .enabled(
+            available(state, "ime")
+                && (pinyin || state["ime"]["state"]["pinyin_available"] == true),
+        ),
+    );
 }
 fn notifications(s: &mut Scene, state: &Value, notices: &[Notice]) {
     let p = spatial(
@@ -1489,6 +1546,84 @@ mod controller_tests {
                 .find(|w| w.id == "power-right-number")
                 .unwrap();
             assert_eq!(right.text, if searching { "R 搜索" } else { "R —" });
+        }
+    }
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::*;
+
+    fn keys(panels: &Panels) -> Vec<Widget> {
+        let mut scene = Scene::new([1240., 408.], [1.2, 0.395], [0.; 3], "fixed");
+        keyboard(&mut scene, &Value::Null, panels);
+        scene.widgets
+    }
+
+    #[test]
+    fn letters_follow_shift_and_caps_and_keep_real_keycodes() {
+        for (shift, caps) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut panels = Panels::default();
+            panels.keys.shift = shift;
+            panels.keys.caps = caps;
+            let widgets = keys(&panels);
+            for (row, start) in [("qwertyuiop", 16), ("asdfghjkl", 30), ("zxcvbnm", 44)] {
+                for (i, c) in row.chars().enumerate() {
+                    let w = widgets.iter().find(|w| w.id == format!("key-{c}")).unwrap();
+                    assert_eq!(
+                        w.text,
+                        (if shift ^ caps {
+                            c.to_ascii_uppercase()
+                        } else {
+                            c
+                        })
+                        .to_string()
+                    );
+                    assert_eq!(w.action_id, format!("key:{}", start + i));
+                }
+            }
+            let lock = widgets.iter().find(|w| w.id == "key-caps").unwrap();
+            assert_eq!(lock.style_id == "keyboard.active", caps);
+            assert_eq!(lock.text.contains('●'), caps);
+        }
+    }
+
+    #[test]
+    fn every_page_keeps_full_size_non_overlapping_targets() {
+        for page in [
+            KeyboardPage::Letters,
+            KeyboardPage::Symbols,
+            KeyboardPage::Chinese,
+        ] {
+            let widgets = keys(&Panels {
+                keyboard_page: page,
+                ..Default::default()
+            });
+            let buttons: Vec<_> = widgets
+                .iter()
+                .filter(|w| w.style_id.starts_with("keyboard."))
+                .collect();
+            assert!(buttons.len() >= 48);
+            for (i, w) in buttons.iter().enumerate() {
+                let [x, y, width, height] = w.rect;
+                assert!(
+                    width >= 48.
+                        && height >= 48.
+                        && x >= 0.
+                        && y >= 0.
+                        && x + width <= 1240.
+                        && y + height <= 408.
+                );
+                for other in &buttons[i + 1..] {
+                    let [a, b, c, d] = other.rect;
+                    assert!(
+                        x + width <= a || a + c <= x || y + height <= b || b + d <= y,
+                        "{} overlaps {}",
+                        w.id,
+                        other.id
+                    );
+                }
+            }
         }
     }
 }

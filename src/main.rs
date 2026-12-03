@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod adapters;
+mod keyboard;
 mod network;
 mod notifications;
 mod portal;
@@ -91,6 +92,15 @@ fn input_action(
         }
         _ => None,
     }
+}
+
+fn send_chord(client: &mut Client, keys: &[u32]) -> Result<String> {
+    ensure!(!keys.is_empty() && keys.iter().all(|key| *key <= 767), "invalid evdev chord");
+    let mut last = String::new();
+    for (key, down) in keys.iter().map(|k| (k,true)).chain(keys.iter().rev().map(|k| (k,false))) {
+        last = client.send("KeyIntent", json!({"keycode":key,"pressed":down}), &[])?;
+    }
+    Ok(last)
 }
 
 struct Options {
@@ -447,6 +457,8 @@ async fn scene_loop(
     let mut notices = Vec::new();
     let mut widgets = BTreeMap::<String, Widget>::new();
     let mut interactions = BTreeMap::<String, InteractionState>::new();
+    let mut repeat: Option<keyboard::Repeat> = None;
+    let mut focus_epoch = None;
     let mut last_system = Value::Null;
     let mut requests_by_id = BTreeMap::<String, String>::new();
     let mut panels = scene::Panels { control: !o.start_collapsed, ..Default::default() };
@@ -592,6 +604,19 @@ async fn scene_loop(
             }
             rebuild_pending = false;
         }
+        if !panels.keyboard || panels.wifi {
+            repeat = None;
+            panels.keys.clear_latches();
+        }
+        if let Some(held) = &mut repeat {
+            if interactions.get(&held.node).is_none_or(|s| !s.pressed ||
+                s.interaction_id.as_ref() != Some(&held.interaction)) {
+                repeat = None;
+            } else if held.due(Instant::now()) {
+                send_chord(&mut client, &held.chord)?;
+                scene_dirty |= panels.keys.clear_latches();
+            }
+        }
         if let Some(packet) = client.recv(30)? {
             let m = packet.message;
             let payload = &m["payload"];
@@ -654,6 +679,17 @@ async fn scene_loop(
                     }
                 }
                 "Snapshot" | "StateChanged" => {
+                    if let Some(epoch) = payload["focus_epoch"].as_str() {
+                        if focus_epoch.as_deref().is_some_and(|old| old != epoch) {
+                            if let Some(held) = repeat.take()
+                                && let Some(state) = interactions.get_mut(&held.node) {
+                                state.cancel();
+                            }
+                            panels.keys.clear_latches();
+                            scene_dirty = true;
+                        }
+                        focus_epoch = Some(epoch.to_owned());
+                    }
                     if let Some(mode) = payload["taskbar_mode"].as_str() {
                         if taskbar_mode != mode && taskbar_request.is_none() {
                             taskbar_mode = mode.into();
@@ -707,7 +743,11 @@ async fn scene_loop(
                 "InputAccepted" | "WorkspaceApplied" | "IntentAccepted" => {
                     let id = m["request_id"].as_str().unwrap_or("");
                     if let Some(action) = requests_by_id.remove(id) {
-                        last_result = format!("已路由：{action}");
+                        if action == "modifier:caps" {
+                            panels.keys.caps = !panels.keys.caps;
+                        } else {
+                            last_result = format!("已路由：{action}");
+                        }
                         scene_dirty = true;
                     }
                 }
@@ -727,14 +767,41 @@ async fn scene_loop(
                     {
                         rebuild_pending = true;
                     }
-                    let Some((action, slider_value)) = input_action(
+                    let activated = input_action(
                         &mut widgets,
                         &mut interactions,
                         payload,
                         m["type"] == "Cancel",
-                    ) else {
-                        continue;
-                    };
+                    );
+                    let node = payload["target_node_id"].as_str();
+                    let gesture = payload["interaction_id"].as_str();
+                    let phase = payload["phase"].as_str();
+                    let matches_hold = repeat.as_ref().is_some_and(|h|
+                        node == Some(h.node.as_str()) && gesture == Some(h.interaction.as_str()));
+                    let cancelled = m["type"] == "Cancel";
+                    if cancelled && repeat.as_ref().is_some_and(|h| node.is_none() || node == Some(&h.node)) {
+                        repeat = None;
+                    } else if matches_hold && phase == Some("release") {
+                        if repeat.take().is_some_and(|held| held.fired) { continue; }
+                    } else if phase == Some("press") && !cancelled {
+                        if let (Some(id),Some(gesture)) = (node,gesture) {
+                            if let Some(w) = widgets.get(id).filter(|w| keyboard::repeatable(&w.action_id))
+                                && interactions.get(id).is_some_and(|s| s.interaction_id.as_deref()==Some(gesture)) {
+                                let code = w.action_id[4..].parse::<u32>()?;
+                                repeat = Some(keyboard::Repeat::new(id.into(),gesture.into(),
+                                    panels.keys.chord(&[code]), Instant::now()));
+                            }
+                        }
+                    } else if matches_hold && phase == Some("drag") {
+                        if let Some(w) = node.and_then(|id| widgets.get(id))
+                            && !payload["local_x"].as_f64().zip(payload["local_y"].as_f64())
+                                .is_some_and(|(x,y)| (0. ..=f64::from(w.rect[2])).contains(&x)
+                                                  && (0. ..=f64::from(w.rect[3])).contains(&y)) {
+                            if let Some(state) = interactions.get_mut(&w.id) { state.cancel(); }
+                            repeat = None;
+                        }
+                    }
+                    let Some((action, slider_value)) = activated else { continue; };
                     let action = action.as_str();
                     if let Some(intent) = action.strip_prefix("wifi:") {
                         wifi_action(intent, &mut wifi, &mut panels, &state, &requests)?;
@@ -743,7 +810,21 @@ async fn scene_loop(
                         if panels.command(panel, "toggle") {
                             scene_dirty = true;
                         }
+                    } else if let Some(modifier) = action.strip_prefix("modifier:") {
+                        match modifier {
+                            "ctrl" => panels.keys.ctrl = !panels.keys.ctrl,
+                            "alt" => panels.keys.alt = !panels.keys.alt,
+                            "shift" => panels.keys.shift = !panels.keys.shift,
+                            "caps" => {
+                                let request = send_chord(&mut client, &[58])?;
+                                requests_by_id.insert(request, "modifier:caps".into());
+                            }
+                            _ => bail!("unknown keyboard modifier"),
+                        }
+                        scene_dirty = true;
                     } else if let Some(page) = action.strip_prefix("keyboard:") {
+                        repeat = None;
+                        panels.keys.clear_latches();
                         panels.keyboard_page = match page {
                             "letters" => scene::KeyboardPage::Letters,
                             "symbols" => scene::KeyboardPage::Symbols,
@@ -775,20 +856,14 @@ async fn scene_loop(
                         requests_by_id.insert(id, action.into());
                     } else if let Some(shortcut) = action.strip_prefix("shortcut:") {
                         let key = match shortcut {
+                            "all" => 30,
                             "copy" => 46,
                             "paste" => 47,
-                            _ => bail!("unknown clipboard shortcut"),
+                            "undo" => 44,
+                            _ => bail!("unknown keyboard shortcut"),
                         };
-                        for (keycode, pressed) in
-                            [(29, true), (key, true), (key, false), (29, false)]
-                        {
-                            let id = client.send(
-                                "KeyIntent",
-                                json!({"keycode":keycode,"pressed":pressed}),
-                                &[],
-                            )?;
-                            requests_by_id.insert(id, action.into());
-                        }
+                        send_chord(&mut client, &[29,key])?;
+                        scene_dirty |= panels.keys.clear_latches();
                     } else if action == "refresh" {
                         requests.send(("refresh".into(), None))?;
                     } else if let Some(value) = action.strip_prefix("xr-input:") {
@@ -839,30 +914,12 @@ async fn scene_loop(
                             client.send("TextCommit", json!({"text":"你好，openKylin XR"}), &[])?;
                         requests_by_id.insert(id, action.into());
                     } else if let Some(text) = action.strip_prefix("type:") {
-                        let id = client.send("TextCommit", json!({"text":text}), &[])?;
-                        requests_by_id.insert(id, action.into());
+                        client.send("TextCommit", json!({"text":text}), &[])?;
+                        scene_dirty |= panels.keys.clear_latches();
                     } else if let Some(code) = action.strip_prefix("key:") {
-                        let keys = code
-                            .split('+')
-                            .map(str::parse::<u32>)
-                            .collect::<Result<Vec<_>, _>>()?;
-                        ensure!(keys.iter().all(|key| *key <= 767), "invalid evdev keycode");
-                        for key in &keys {
-                            let id = client.send(
-                                "KeyIntent",
-                                json!({"keycode":key,"pressed":true}),
-                                &[],
-                            )?;
-                            requests_by_id.insert(id, action.into());
-                        }
-                        for key in keys.iter().rev() {
-                            let id = client.send(
-                                "KeyIntent",
-                                json!({"keycode":key,"pressed":false}),
-                                &[],
-                            )?;
-                            requests_by_id.insert(id, action.into());
-                        }
+                        let keys = code.split('+').map(str::parse::<u32>).collect::<Result<Vec<_>, _>>()?;
+                        send_chord(&mut client, &panels.keys.chord(&keys))?;
+                        scene_dirty |= panels.keys.clear_latches();
                     } else if let Some(id) = action.strip_prefix("notice-close:") {
                         if let Some(s) = server {
                             s.dismiss(id.parse()?, 2).await?;
