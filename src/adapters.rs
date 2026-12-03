@@ -427,6 +427,10 @@ pub async fn probe(session: Option<&Connection>) -> Value {
 
 pub async fn action(name: &str, value: Option<&str>) -> Result<Value> {
     match name {
+        "controller-settings" => {
+            command("systemctl", &["--user", "start", "xr-controller-settings.service"]).await?;
+            Ok(json!({"action":name}))
+        }
         "bluetooth" => {
             let observed = bluetooth(Some(value.context("missing Bluetooth power")?.parse()?)).await?;
             Ok(json!({"action":name,"observed":observed}))

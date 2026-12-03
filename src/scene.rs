@@ -528,7 +528,7 @@ fn control(s: &mut Scene, state: &Value, volume_preview: Option<f32>) {
                 if index == 0 {
                     settings
                 } else {
-                    "launch:xr-controller-settings.desktop"
+                    "controller-settings"
                 },
                 "dock.pill",
             )

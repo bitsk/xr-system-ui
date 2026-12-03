@@ -758,6 +758,8 @@ async fn scene_loop(
                         );
                         taskbar_request =
                             Some(client.send("TaskbarIntent", json!({"mode":mode}), &[])?);
+                    } else if action == "controller-settings" {
+                        requests.send((action.into(), None))?;
                     } else if let Some(app_id) = action.strip_prefix("launch:") {
                         let id = client.send("WindowIntent", json!({"intent":"launch","app_id":app_id}), &[])?;
                         requests_by_id.insert(id, action.into());
