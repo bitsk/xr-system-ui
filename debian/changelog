@@ -1,3 +1,9 @@
+xr-system-ui (0.3.8+lumen6) unstable; urgency=medium
+
+  * Show controller batteries, low power and bounded discovery instructions.
+
+ -- bits <bigbits@hackx.cc>  Thu, 03 Dec 2026 10:28:02 +0800
+
 xr-system-ui (0.3.8+lumen5) unstable; urgency=medium
 
   * Bring the main control card into the binocular reading field.

@@ -207,6 +207,14 @@ pub fn build(
     )
     .with_rotation([0., -18., 0.]);
     status_island(&mut s, state);
+    if state["controllers"]["hands"].as_array().is_some_and(|hs| hs.iter().any(|h| h["searching"]==true)) && !panels.control {
+        s.push(Widget::horizon_panel("pair-guide",[570.,154.],[0.68,0.184],0.,4.,controls::DISTANCE_M));
+        s.push(Widget::card("pair-guide-glass",[0.,0.,570.,154.],"panel.glass").parent("pair-guide"));
+        s.push(Widget::icon("pair-guide-icon",[24.,20.,44.,44.],"xr-controllers-symbolic","tile.surface").parent("pair-guide"));
+        for (id,y,text,style) in [("heading",14.,"正在搜索手柄","taskbar.heading"),("keys",65.,"左手柄长按 Menu＋Y，右手柄长按 Home＋B","text.primary"),("release",103.,"手柄振动后松开，等待连接。","text.secondary")] {
+            s.push(Widget::text(&format!("pair-guide-{id}"),[if id=="heading"{82.}else{24.},y,522.,40.],text,style).parent("pair-guide"));
+        }
+    }
     if panels.control && !panels.wifi {
         let (logical, physical) = if panels.xr || panels.details {
             ([600., 700.], [0.60, 0.70])
@@ -251,6 +259,16 @@ pub fn build(
     }
     s
 }
+fn controller_level(hand:&Value, side:usize, compact:bool)->String {
+    let tag=if side==0 {"L"} else {"R"};
+    match hand["percent"].as_u64() {
+        Some(v) => format!("{tag}{}{v}%",if v<=20 {"!"} else {" "}),
+        None if !compact && hand["searching"]==true=>format!("{tag} 搜索"),
+        None if !compact && hand["status"]=="休眠"=>format!("{tag} 休眠"),
+        None=>format!("{tag} —"),
+    }
+}
+
 fn status_island(s: &mut Scene, state: &Value) {
     let island = "status-island";
     let mut group = Widget::spatial_group(
@@ -348,19 +366,25 @@ fn status_island(s: &mut Scene, state: &Value) {
     s.push(
         Widget::icon(
             "status-battery",
-            [154., 20., 44., 32.],
+            [154., if state["controllers"]["hands"].as_array().is_some_and(|hs| hs.iter().any(|h|h["percent"].is_u64())) {7.} else {20.}, 44., 32.],
             &icon,
             "dock.status-icon",
         )
         .parent(parent),
     );
+    let hand_levels=state["controllers"]["hands"].as_array();
+    let measured=hand_levels.is_some_and(|hs| hs.iter().any(|h| h["percent"].is_u64()));
+    if measured {
+        let text=(0..2).map(|i| controller_level(&state["controllers"]["hands"][i],i,true)).collect::<Vec<_>>().join("  ");
+        s.push(Widget::text("status-controller-power",[141.,38.,128.,26.],&text,"number.center").parent(parent));
+    }
     let label = percent
         .map(|p| format!("{p:.0}%"))
         .unwrap_or_else(|| "--".into());
     s.push(
         Widget::text(
             "status-battery-percent",
-            [201., 12., 61., 48.],
+            [201., if measured {5.} else {12.}, 61., if measured {34.} else {48.}],
             &label,
             "taskbar.status",
         )
@@ -424,10 +448,13 @@ fn control(s: &mut Scene, state: &Value, volume_preview: Option<f32>) {
         .as_f64()
         .map(|p| format!("头显 {p:.0}%"))
         .unwrap_or_else(|| "头显 —".into());
+    let hands=&state["controllers"]["hands"];
+    let left=controller_level(&hands[0],0,false);
+    let right=controller_level(&hands[1],1,false);
     for (index, (name, label)) in [
         ("headset", headset.as_str()),
-        ("left", "L —"),
-        ("right", "R —"),
+        ("left", left.as_str()),
+        ("right", right.as_str()),
     ]
     .into_iter()
     .enumerate()

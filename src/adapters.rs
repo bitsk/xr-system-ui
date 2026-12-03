@@ -404,6 +404,15 @@ async fn bluetooth(power: Option<bool>) -> Result<Value> {
     .context("Bluetooth adapter timed out")?
 }
 
+pub fn controllers(startup: bool) -> Result<Value> {
+    let runtime=std::env::var_os("XDG_RUNTIME_DIR").context("missing runtime directory")?;
+    let peer=xr_component_ipc::SeqPacket::connect(&std::path::PathBuf::from(runtime).join("xr-settings/control.sock"))?;
+    peer.send(&json!({"action":if startup {"controller_startup"} else {"controllers"}}),&[])?;
+    let reply=peer.recv(1500)?.context("settings controller status timed out")?;
+    ensure!(reply.fds.is_empty() && reply.message["ok"]==true,"controller status rejected");
+    Ok(reply.message["result"].clone())
+}
+
 pub async fn probe(session: Option<&Connection>) -> Value {
     let (input, notifications) = session_probes(session).await.unwrap_or_else(|error| {
         let unavailable = capability(Err(error));

@@ -364,7 +364,10 @@ async fn run() -> Result<()> {
                     }
                 }
                 _ = tokio::time::sleep_until(next_probe) => {
-                    let state = adapters::probe(bus.as_ref()).await;
+                    let mut state = adapters::probe(bus.as_ref()).await;
+                    state["controllers"] = match adapters::controllers(true) {
+                        Ok(v)=>v, Err(e)=>json!({"available":false,"error":e.to_string()})
+                    };
                     next_probe = tokio::time::Instant::now() + Duration::from_secs(2);
                     json!({"type":"probe","state":state})
                 }
