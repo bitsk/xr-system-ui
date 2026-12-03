@@ -117,6 +117,7 @@ struct Options {
     socket: Option<PathBuf>,
     seconds: u64,
     state_file: Option<PathBuf>,
+    wireless: bool,
     isolated_notifications: bool,
     start_collapsed: bool,
 }
@@ -134,6 +135,7 @@ fn options() -> Result<Options> {
         socket: None,
         seconds: 0,
         state_file: None,
+        wireless: false,
         isolated_notifications: false,
         start_collapsed: false,
     };
@@ -151,10 +153,11 @@ fn options() -> Result<Options> {
                 o.state_file = Some(args.next().context("--state-file needs path")?.into())
             }
             "--start-collapsed" => o.start_collapsed = true,
+            "--wireless-stream-hmd" => o.wireless = true,
             "--isolated-notifications" => o.isolated_notifications = true,
             "--help" | "-h" => {
                 println!(
-                    "xr-system-ui probe\nxr-system-ui action volume|mute|ime VALUE\nxr-system-ui action taskbar fixed|follow --socket PATH\nxr-system-ui action theme|workspace|clipboard|text|key VALUE --socket PATH\nxr-system-ui run --socket PATH [--seconds N] [--state-file FILE] [--isolated-notifications] [--start-collapsed]\nNotification and appearance portal ownership require XR_SYSTEM_UI_ISOLATED_BUS=1 and a private bus."
+                    "xr-system-ui probe\nxr-system-ui action volume|mute|ime VALUE\nxr-system-ui action taskbar fixed|follow --socket PATH\nxr-system-ui action theme|workspace|clipboard|text|key VALUE --socket PATH\nxr-system-ui run --socket PATH [--seconds N] [--state-file FILE] [--isolated-notifications] [--wireless-stream-hmd] [--start-collapsed]\nNotification and appearance portal ownership require XR_SYSTEM_UI_ISOLATED_BUS=1 and a private bus."
                 );
                 std::process::exit(0)
             }
@@ -362,8 +365,12 @@ async fn run() -> Result<()> {
     })?;
     let (requests, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Work>();
     let (updates, events) = mpsc::channel::<Value>();
+    let wireless = o.wireless;
     let controller_updates = updates.clone();
     let controller_worker = tokio::spawn(async move {
+        if wireless {
+            return;
+        }
         let mut previous = Value::Null;
         loop {
             let state = match tokio::task::spawn_blocking(|| adapters::controllers(true)).await {
@@ -449,6 +456,7 @@ async fn scene_loop(
     client.send("GetClipboard", json!({}), &[])?;
     client.send("GetAetherTheme", Value::Null, &[])?;
     client.send("GetAetherPresets", Value::Null, &[])?;
+    let mut device_profile = client.welcome["device_capability_profile"].clone();
     let mut active_theme = None::<AetherTheme>;
     let mut supported_themes = Vec::<AetherPreset>::new();
     let start = Instant::now();
@@ -576,6 +584,7 @@ async fn scene_loop(
                 }
             }
             let mut system = state.clone();
+            system["device_capability_profile"] = device_profile.clone();
             system["aether"] = json!({
                 "active": active_theme.as_ref().map(AetherTheme::id),
                 "selection_geometry": client.welcome["aether_selection_geometry"] == true,
@@ -667,6 +676,10 @@ async fn scene_loop(
             let m = packet.message;
             let payload = &m["payload"];
             match m["type"].as_str().unwrap_or("") {
+                "DeviceCapabilityProfile" => {
+                    device_profile = payload.clone();
+                    scene_dirty = true;
+                }
                 "AetherColorScheme" => {
                     if let Some(appearance) = &appearance {
                         appearance

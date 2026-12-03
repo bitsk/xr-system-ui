@@ -27,8 +27,16 @@ fn capability(result: Result<Value>) -> Value {
     }
 }
 
+async fn pulse_sink() -> Result<String> {
+    Ok(match std::env::var("PULSE_SINK") {
+        Ok(name) => name,
+        Err(std::env::VarError::NotPresent) => command("pactl", &["get-default-sink"]).await?,
+        Err(error) => return Err(error.into()),
+    })
+}
+
 pub async fn volume() -> Result<Value> {
-    let default = command("pactl", &["get-default-sink"]).await?;
+    let default = pulse_sink().await?;
     let sinks: Value =
         serde_json::from_str(&command("pactl", &["-f", "json", "list", "sinks"]).await?)?;
     let sink = sinks
@@ -440,7 +448,11 @@ pub async fn action(name: &str, value: Option<&str>) -> Result<Value> {
             );
             command(
                 "pactl",
-                &["set-sink-volume", "@DEFAULT_SINK@", &format!("{percent}%")],
+                &[
+                    "set-sink-volume",
+                    &pulse_sink().await?,
+                    &format!("{percent}%"),
+                ],
             )
             .await?;
             let observed = volume().await?;
@@ -460,7 +472,7 @@ pub async fn action(name: &str, value: Option<&str>) -> Result<Value> {
                 "pactl",
                 &[
                     "set-sink-mute",
-                    "@DEFAULT_SINK@",
+                    &pulse_sink().await?,
                     if target == "true" { "1" } else { "0" },
                 ],
             )
