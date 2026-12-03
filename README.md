@@ -83,7 +83,7 @@ the existing system worker reads these attributes.
 See the [Linux power_supply class](https://www.kernel.org/doc/html/latest/power/power_supply_class.html)
 for the units and optional-attribute contract.
 
-Shell `ComponentCommand` supports `control`, `keyboard`, `wifi`, and `notifications`
+Shell `ComponentCommand` supports `control`, `xr`, `details`, `keyboard`, `wifi`, `clipboard`, and `notifications`
 with `toggle`, `show`, and `hide`. The control centre's application button sends
 `ComponentIntent` for Dock's launcher. Its own tool buttons open the independent
 panels; copy/paste shortcuts send actual evdev Ctrl+C/V into the acknowledged
@@ -229,8 +229,8 @@ appear to have full Internet access. Authentication/authorization failures and
 bounded activation timeouts remain failures; no success is inferred from a
 request being accepted.
 
-Selecting a personal network opens the password form. A dedicated ray keyboard
-supports case, numbers, all ASCII punctuation, spaces and backspace. It edits
+Selecting a personal network opens the password form. The shared spatial keyboard
+provides its normal letter, symbol and punctuation pages. Its secure input target edits
 only the component-local password; it sends no application evdev/text commits,
 clipboard requests or password text in SystemState, state files, logs or command
 arguments. Passwords are masked until explicitly revealed, hidden again when
@@ -248,12 +248,9 @@ Wi-Fi and its password keyboard use independent Shell-owned horizon-spawned
 panels. Their design offsets are relative to a 1.6 m design eye, then frozen
 relative to valid current stereo eye height and head yaw. Shell computes a
 user-facing pitch/yaw and uses the same frozen frame for drawing and ray hits.
-The Wi-Fi panel is 640×580 logical pixels / .99×.90 m; the password keyboard is
-1000×280 / 1.65×.462 m. While editing, the form compacts to 640×320 / .99×.496 m at about +8°.
-The keyboard sits at about -11°, above the persistent taskbar at about -23°.
-The three angular bands have about 2° of visible separation; the keyboard
-minimum target is about 2.25° at its design distance. These are layout calculations; final headset
-comfort, image quality and real connection acceptance remain separate gates.
+The network list uses a 760×602 panel with three access-point cards per page.
+During editing, the secure entry strip uses a separate 640×240 panel above the
+1240×408 keyboard. Each panel registers its own move and close controls.
 
 Editable layout reference: [Wi-Fi board](design/wifi/wifi-board.svg). Its example
 network names are design labels, never runtime data. Interfaces follow the
