@@ -95,9 +95,16 @@ fn input_action(
 }
 
 fn send_chord(client: &mut Client, keys: &[u32]) -> Result<String> {
-    ensure!(!keys.is_empty() && keys.iter().all(|key| *key <= 767), "invalid evdev chord");
+    ensure!(
+        !keys.is_empty() && keys.iter().all(|key| *key <= 767),
+        "invalid evdev chord"
+    );
     let mut last = String::new();
-    for (key, down) in keys.iter().map(|k| (k,true)).chain(keys.iter().rev().map(|k| (k,false))) {
+    for (key, down) in keys
+        .iter()
+        .map(|k| (k, true))
+        .chain(keys.iter().rev().map(|k| (k, false)))
+    {
         last = client.send("KeyIntent", json!({"keycode":key,"pressed":down}), &[])?;
     }
     Ok(last)
@@ -364,7 +371,10 @@ async fn run() -> Result<()> {
                 _ => json!({"available":false,"hands":[]}),
             };
             if state != previous {
-                if controller_updates.send(json!({"type":"controllers","state":state})).is_err() {
+                if controller_updates
+                    .send(json!({"type":"controllers","state":state}))
+                    .is_err()
+                {
                     break;
                 }
                 previous = state;
@@ -461,7 +471,10 @@ async fn scene_loop(
     let mut focus_epoch = None;
     let mut last_system = Value::Null;
     let mut requests_by_id = BTreeMap::<String, String>::new();
-    let mut panels = scene::Panels { control: !o.start_collapsed, ..Default::default() };
+    let mut panels = scene::Panels {
+        control: !o.start_collapsed,
+        ..Default::default()
+    };
     let mut wifi = wifi::Wifi::default();
     while !quit.load(Ordering::Relaxed)
         && (o.seconds == 0 || start.elapsed() < Duration::from_secs(o.seconds))
@@ -469,7 +482,10 @@ async fn scene_loop(
         if let Some(server) = server {
             server.expire().await?;
         }
-        if let Some(preview) = server.and_then(|s| s.store.updated_preview(&mut notice_revision)) {
+        if let Some(preview) = server.and_then(|s| {
+            s.store
+                .updated_preview(&mut notice_revision, &mut panels.notice_page)
+        }) {
             (notification_count, notices) = preview;
             scene_dirty = true;
         }
@@ -481,6 +497,12 @@ async fn scene_loop(
                 scene_dirty = true;
             } else if update["type"] == "controllers" {
                 state["controllers"] = update["state"].clone();
+                if !state["controllers"]["hands"]
+                    .as_array()
+                    .is_some_and(|hands| hands.iter().any(|h| h["searching"] == true))
+                {
+                    panels.pair_guide_dismissed = false;
+                }
                 scene_dirty = true;
             } else if update["type"] == "wifi" {
                 wifi.busy = None;
@@ -505,9 +527,14 @@ async fn scene_loop(
                         }
                         Some("scan") => "扫描完成".into(),
                         Some("radio") => "无线开关已更新".into(),
-                        Some("disconnect") => {
+                        Some(action @ ("disconnect" | "forget")) => {
                             wifi.back();
-                            "已断开连接".into()
+                            if action == "forget" {
+                                "已忘记网络"
+                            } else {
+                                "已断开连接"
+                            }
+                            .into()
                         }
                         _ => String::new(),
                     }
@@ -584,7 +611,8 @@ async fn scene_loop(
             );
             let (model, fresh) = built.delta(&accepted);
             if !model.is_empty() {
-                widgets = built.widgets
+                widgets = built
+                    .widgets
                     .into_iter()
                     .map(|mut widget| {
                         if interactions.get(&widget.id).is_some_and(|s| s.pressed) {
@@ -604,16 +632,27 @@ async fn scene_loop(
             }
             rebuild_pending = false;
         }
-        if !panels.keyboard || panels.wifi {
+        if !(panels.keyboard && !panels.wifi || panels.wifi && wifi.editing) {
             repeat = None;
             panels.keys.clear_latches();
         }
         if let Some(held) = &mut repeat {
-            if interactions.get(&held.node).is_none_or(|s| !s.pressed ||
-                s.interaction_id.as_ref() != Some(&held.interaction)) {
+            if interactions
+                .get(&held.node)
+                .is_none_or(|s| !s.pressed || s.interaction_id.as_ref() != Some(&held.interaction))
+            {
                 repeat = None;
             } else if held.due(Instant::now()) {
-                send_chord(&mut client, &held.chord)?;
+                if held.node.starts_with("secure-") {
+                    if let Some(w) = widgets.get(&held.node) {
+                        if let Some(action) = w.action_id.strip_prefix("secure:") {
+                            wifi.edit_key(action, None);
+                            scene_dirty = true;
+                        }
+                    }
+                } else if !wifi.editing {
+                    send_chord(&mut client, &held.chord)?;
+                }
                 scene_dirty |= panels.keys.clear_latches();
             }
         }
@@ -623,7 +662,9 @@ async fn scene_loop(
             match m["type"].as_str().unwrap_or("") {
                 "AetherColorScheme" => {
                     if let Some(appearance) = &appearance {
-                        appearance.set_scheme(serde_json::from_value(payload.clone())?).await?;
+                        appearance
+                            .set_scheme(serde_json::from_value(payload.clone())?)
+                            .await?;
                     }
                 }
                 "AetherTheme" | "AetherThemeChanged" => {
@@ -635,7 +676,9 @@ async fn scene_loop(
                     {
                         last_result = format!(
                             "已切换天象：{}",
-                            theme.as_ref().map(AetherTheme::id)
+                            theme
+                                .as_ref()
+                                .map(AetherTheme::id)
                                 .context("missing theme on accepted switch")?
                         );
                         scene_dirty = true;
@@ -682,7 +725,8 @@ async fn scene_loop(
                     if let Some(epoch) = payload["focus_epoch"].as_str() {
                         if focus_epoch.as_deref().is_some_and(|old| old != epoch) {
                             if let Some(held) = repeat.take()
-                                && let Some(state) = interactions.get_mut(&held.node) {
+                                && let Some(state) = interactions.get_mut(&held.node)
+                            {
                                 state.cancel();
                             }
                             panels.keys.clear_latches();
@@ -727,12 +771,14 @@ async fn scene_loop(
                         .as_str()
                         .context("component command missing intent")?;
                     if panels.command(panel, intent) {
-                        if panel == "wifi" {
-                            if !panels.wifi {
-                                wifi.back();
-                            } else {
-                                wifi_action("open", &mut wifi, &mut panels, &state, &requests)?;
-                            }
+                        if panel == "keyboard" && wifi.editing && intent == "hide" {
+                            wifi.edit_key("key:28", None);
+                        }
+                        if !panels.wifi {
+                            wifi.back();
+                        }
+                        if panel == "wifi" && panels.wifi {
+                            wifi_action("open", &mut wifi, &mut panels, &state, &requests)?;
                         }
                         println!("XR_SYSTEM_PANEL_COMMAND={payload}");
                         scene_dirty = true;
@@ -763,7 +809,10 @@ async fn scene_loop(
                     let captured_volume = interactions.get("volume").is_some_and(|s| s.pressed);
                     if (m["type"] == "Cancel" && captured_volume)
                         || (payload["target_node_id"] == "volume"
-                            && matches!(payload["phase"].as_str(), Some("press" | "drag" | "release")))
+                            && matches!(
+                                payload["phase"].as_str(),
+                                Some("press" | "drag" | "release")
+                            ))
                     {
                         rebuild_pending = true;
                     }
@@ -776,38 +825,69 @@ async fn scene_loop(
                     let node = payload["target_node_id"].as_str();
                     let gesture = payload["interaction_id"].as_str();
                     let phase = payload["phase"].as_str();
-                    let matches_hold = repeat.as_ref().is_some_and(|h|
-                        node == Some(h.node.as_str()) && gesture == Some(h.interaction.as_str()));
+                    let matches_hold = repeat.as_ref().is_some_and(|h| {
+                        node == Some(h.node.as_str()) && gesture == Some(h.interaction.as_str())
+                    });
                     let cancelled = m["type"] == "Cancel";
-                    if cancelled && repeat.as_ref().is_some_and(|h| node.is_none() || node == Some(&h.node)) {
+                    if cancelled
+                        && repeat
+                            .as_ref()
+                            .is_some_and(|h| node.is_none() || node == Some(&h.node))
+                    {
                         repeat = None;
                     } else if matches_hold && phase == Some("release") {
-                        if repeat.take().is_some_and(|held| held.fired) { continue; }
+                        if repeat.take().is_some_and(|held| held.fired) {
+                            continue;
+                        }
                     } else if phase == Some("press") && !cancelled {
-                        if let (Some(id),Some(gesture)) = (node,gesture) {
-                            if let Some(w) = widgets.get(id).filter(|w| keyboard::repeatable(&w.action_id))
-                                && interactions.get(id).is_some_and(|s| s.interaction_id.as_deref()==Some(gesture)) {
-                                let code = w.action_id[4..].parse::<u32>()?;
-                                repeat = Some(keyboard::Repeat::new(id.into(),gesture.into(),
-                                    panels.keys.chord(&[code]), Instant::now()));
+                        if let (Some(id), Some(gesture)) = (node, gesture) {
+                            if let Some(w) = widgets.get(id).filter(|w| {
+                                keyboard::repeatable(w.action_id.trim_start_matches("secure:"))
+                            }) && interactions
+                                .get(id)
+                                .is_some_and(|s| s.interaction_id.as_deref() == Some(gesture))
+                            {
+                                let code = w.action_id.trim_start_matches("secure:")[4..]
+                                    .parse::<u32>()?;
+                                repeat = Some(keyboard::Repeat::new(
+                                    id.into(),
+                                    gesture.into(),
+                                    panels.keys.chord(&[code]),
+                                    Instant::now(),
+                                ));
                             }
                         }
                     } else if matches_hold && phase == Some("drag") {
                         if let Some(w) = node.and_then(|id| widgets.get(id))
-                            && !payload["local_x"].as_f64().zip(payload["local_y"].as_f64())
-                                .is_some_and(|(x,y)| (0. ..=f64::from(w.rect[2])).contains(&x)
-                                                  && (0. ..=f64::from(w.rect[3])).contains(&y)) {
-                            if let Some(state) = interactions.get_mut(&w.id) { state.cancel(); }
+                            && !payload["local_x"]
+                                .as_f64()
+                                .zip(payload["local_y"].as_f64())
+                                .is_some_and(|(x, y)| {
+                                    (0. ..=f64::from(w.rect[2])).contains(&x)
+                                        && (0. ..=f64::from(w.rect[3])).contains(&y)
+                                })
+                        {
+                            if let Some(state) = interactions.get_mut(&w.id) {
+                                state.cancel();
+                            }
                             repeat = None;
                         }
                     }
-                    let Some((action, slider_value)) = activated else { continue; };
+                    let Some((action, slider_value)) = activated else {
+                        continue;
+                    };
                     let action = action.as_str();
-                    if let Some(intent) = action.strip_prefix("wifi:") {
+                    if let Some(key) = action.strip_prefix("secure:") {
+                        wifi.edit_key(key, clipboard.as_deref());
+                        scene_dirty = true;
+                    } else if let Some(intent) = action.strip_prefix("wifi:") {
                         wifi_action(intent, &mut wifi, &mut panels, &state, &requests)?;
                         scene_dirty = true;
                     } else if let Some(panel) = action.strip_prefix("ui:") {
                         if panels.command(panel, "toggle") {
+                            if !panels.wifi {
+                                wifi.back();
+                            }
                             scene_dirty = true;
                         }
                     } else if let Some(modifier) = action.strip_prefix("modifier:") {
@@ -842,10 +922,16 @@ async fn scene_loop(
                     } else if action == "controller-settings" {
                         requests.send((action.into(), None))?;
                     } else if let Some(app_id) = action.strip_prefix("launch:") {
-                        let id = client.send("WindowIntent", json!({"intent":"launch","app_id":app_id}), &[])?;
+                        let id = client.send(
+                            "WindowIntent",
+                            json!({"intent":"launch","app_id":app_id}),
+                            &[],
+                        )?;
                         requests_by_id.insert(id, action.into());
                     } else if action == "bluetooth-toggle" {
-                        let on = state["bluetooth"]["state"]["powered"].as_bool().context("Bluetooth power unavailable")?;
+                        let on = state["bluetooth"]["state"]["powered"]
+                            .as_bool()
+                            .context("Bluetooth power unavailable")?;
                         requests.send(("bluetooth".into(), Some((!on).to_string())))?;
                     } else if action == "launcher-toggle" {
                         let id = client.send(
@@ -862,7 +948,7 @@ async fn scene_loop(
                             "undo" => 44,
                             _ => bail!("unknown keyboard shortcut"),
                         };
-                        send_chord(&mut client, &[29,key])?;
+                        send_chord(&mut client, &[29, key])?;
                         scene_dirty |= panels.keys.clear_latches();
                     } else if action == "refresh" {
                         requests.send(("refresh".into(), None))?;
@@ -917,9 +1003,23 @@ async fn scene_loop(
                         client.send("TextCommit", json!({"text":text}), &[])?;
                         scene_dirty |= panels.keys.clear_latches();
                     } else if let Some(code) = action.strip_prefix("key:") {
-                        let keys = code.split('+').map(str::parse::<u32>).collect::<Result<Vec<_>, _>>()?;
+                        let keys = code
+                            .split('+')
+                            .map(str::parse::<u32>)
+                            .collect::<Result<Vec<_>, _>>()?;
                         send_chord(&mut client, &panels.keys.chord(&keys))?;
                         scene_dirty |= panels.keys.clear_latches();
+                    } else if action == "notice-clear" {
+                        if let Some(s) = server {
+                            s.dismiss_all().await?;
+                        }
+                    } else if action == "notice-prev" || action == "notice-next" {
+                        panels.notice_page = if action == "notice-prev" {
+                            panels.notice_page.saturating_sub(1)
+                        } else {
+                            (panels.notice_page + 1).min(notification_count.saturating_sub(1) / 3)
+                        };
+                        notice_revision = u64::MAX;
                     } else if let Some(id) = action.strip_prefix("notice-close:") {
                         if let Some(s) = server {
                             s.dismiss(id.parse()?, 2).await?;
@@ -977,7 +1077,7 @@ fn wifi_action(
             wifi.page = (wifi.page + 1).min(
                 wifi::access_points(state)
                     .len()
-                    .div_ceil(4)
+                    .div_ceil(3)
                     .saturating_sub(1),
             );
         }
@@ -987,15 +1087,6 @@ fn wifi_action(
         }
         "reveal" => {
             wifi.revealed = !wifi.revealed;
-        }
-        "shift" => {
-            wifi.uppercase = !wifi.uppercase;
-        }
-        "symbols" => {
-            wifi.symbols = !wifi.symbols;
-        }
-        "delete" => {
-            wifi.password.pop();
         }
         "done" => {
             wifi.editing = false;
@@ -1011,6 +1102,13 @@ fn wifi_action(
             requests.wifi(network::Request::Radio(!enabled))?;
             wifi.busy = Some("radio");
             wifi.message = "正在更新无线开关…".into();
+        }
+        "forget" => {
+            if let Some(ap) = wifi.selected.clone().filter(|ap| ap.saved.is_some()) {
+                requests.wifi(network::Request::Forget(ap))?;
+                wifi.busy = Some("forget");
+                wifi.message = "正在移除已保存的连接…".into();
+            }
         }
         "disconnect" => {
             if let Some(ap) = wifi.selected.clone() {
@@ -1042,8 +1140,6 @@ fn wifi_action(
                     wifi.back();
                     wifi.selected = Some(ap);
                 }
-            } else if let Some(value) = intent.strip_prefix("char:") {
-                wifi.append(value);
             }
         }
     }

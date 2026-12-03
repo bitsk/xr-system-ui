@@ -17,6 +17,8 @@ pub struct Panels {
     pub xr: bool,
     pub keyboard: bool,
     pub notifications: bool,
+    pub notice_page: usize,
+    pub pair_guide_dismissed: bool,
     pub clipboard: bool,
     pub details: bool,
     pub wifi: bool,
@@ -30,6 +32,8 @@ impl Default for Panels {
             xr: false,
             keyboard: false,
             notifications: false,
+            notice_page: 0,
+            pair_guide_dismissed: false,
             clipboard: false,
             details: false,
             wifi: false,
@@ -44,6 +48,10 @@ impl Panels {
             self.wifi = false;
             self.control = true;
             self.details = false;
+            return true;
+        }
+        if panel == "pair-guide" && intent == "hide" {
+            self.pair_guide_dismissed = true;
             return true;
         }
         let value = match panel {
@@ -125,7 +133,7 @@ fn button(
             .enabled(enabled),
     );
 }
-fn spatial(
+pub(crate) fn spatial(
     s: &mut Scene,
     id: &str,
     logical: [f32; 2],
@@ -209,18 +217,22 @@ pub fn build(
     )
     .with_rotation([0., -18., 0.]);
     status_island(&mut s, state);
-    if state["controllers"]["hands"]
-        .as_array()
-        .is_some_and(|hs| hs.iter().any(|h| h["searching"] == true))
+    if !panels.pair_guide_dismissed
+        && state["controllers"]["hands"]
+            .as_array()
+            .is_some_and(|hs| hs.iter().any(|h| h["searching"] == true))
     {
-        s.push(Widget::horizon_panel(
-            "pair-guide",
-            [570., 154.],
-            [0.68, 0.184],
-            if panels.control { 20. } else { 0. },
-            4.,
-            controls::DISTANCE_M,
-        ));
+        s.push(
+            Widget::horizon_panel(
+                "pair-guide",
+                [570., 154.],
+                [0.68, 0.184],
+                if panels.control { 20. } else { 0. },
+                4.,
+                controls::DISTANCE_M,
+            )
+            .with_action(format!("{}pair-guide", xr_protocols::PANEL_WINDOW_CONTROLS)),
+        );
         s.push(
             Widget::card("pair-guide-glass", [0., 0., 570., 154.], "panel.glass")
                 .parent("pair-guide"),
@@ -266,18 +278,21 @@ pub fn build(
         } else {
             ([680., 620.], [0.72, 0.66])
         };
-        s.push(Widget::horizon_panel(
-            "control-space",
-            logical,
-            physical,
-            if panels.xr || panels.details {
-                -33.
-            } else {
-                -10.
-            },
-            0.,
-            controls::DISTANCE_M,
-        ));
+        s.push(
+            Widget::horizon_panel(
+                "control-space",
+                logical,
+                physical,
+                if panels.xr || panels.details {
+                    -33.
+                } else {
+                    -10.
+                },
+                0.,
+                controls::DISTANCE_M,
+            )
+            .with_action(format!("{}control", xr_protocols::PANEL_WINDOW_CONTROLS)),
+        );
         s.push(
             Widget::card("panel", [0., 0., logical[0], logical[1]], "panel.glass")
                 .parent("control-space"),
@@ -293,11 +308,43 @@ pub fn build(
     if panels.wifi {
         crate::wifi::build(&mut s, state, wifi);
     }
-    if panels.keyboard && !panels.wifi {
+    if panels.wifi && wifi.editing {
+        let secure = Panels {
+            keys: wifi.keys.clone(),
+            ..panels.clone()
+        };
+        let first = s.widgets.len();
+        keyboard(&mut s, state, &secure);
+        for key in &mut s.widgets[first..] {
+            if key.kind != xr_spatial_kit::Kind::Button {
+                continue;
+            }
+            key.id = format!("secure-{}", key.id);
+            if key.action_id.starts_with("keyboard:") {
+                continue;
+            }
+            if matches!(
+                key.action_id.as_str(),
+                "shortcut:copy" | "shortcut:undo" | "modifier:ctrl" | "modifier:alt"
+            ) || key.action_id.starts_with("ime:")
+            {
+                key.enabled = false;
+            }
+            let action = if key.action_id == "key:57" {
+                "insert: ".to_owned()
+            } else if key.text.chars().count() == 1 && !crate::keyboard::repeatable(&key.action_id)
+            {
+                format!("insert:{}", key.text)
+            } else {
+                key.action_id.clone()
+            };
+            key.action_id = format!("secure:{action}");
+        }
+    } else if panels.keyboard && !panels.wifi {
         keyboard(&mut s, state, panels);
     }
     if panels.notifications {
-        notifications(&mut s, state, notices);
+        notifications(&mut s, state, notices, panels.notice_page);
     }
     if panels.clipboard {
         clipboard_panel(&mut s, clipboard);
@@ -812,7 +859,7 @@ fn xr_controls(s: &mut Scene, state: &Value) {
         s,
         "panel",
         "xr-back",
-        [500., 20., 72., 44.],
+        [464., 14., 108., 54.],
         "返回",
         "ui:xr",
         true,
@@ -820,11 +867,12 @@ fn xr_controls(s: &mut Scene, state: &Value) {
     let ready = available(state, "xr");
     let xr = &state["xr"]["state"];
     let prefs = &xr["preferences"];
+    s.push(Widget::card("xr-input-card", [14., 80., 572., 166.], "tile.surface").parent("panel"));
     text(
         s,
-        "panel",
+        "xr-input-card",
         "xr-input-title",
-        [28., 92., 500., 30.],
+        [14., 12., 500., 30.],
         "输入方式",
         false,
     );
@@ -836,7 +884,7 @@ fn xr_controls(s: &mut Scene, state: &Value) {
         s.push(
             Widget::button(
                 &format!("xr-input-{mode}"),
-                [x, 138., 172., 52.],
+                [x - 14., 58., 172., 54.],
                 label,
                 &format!("xr-input:{mode}"),
                 if prefs["input_mode"] == mode {
@@ -845,7 +893,7 @@ fn xr_controls(s: &mut Scene, state: &Value) {
                     "button.secondary"
                 },
             )
-            .parent("panel")
+            .parent("xr-input-card")
             .enabled(ready && (mode != "hands" || xr["capabilities"]["hand_tracking"] == true)),
         );
     }
@@ -856,9 +904,9 @@ fn xr_controls(s: &mut Scene, state: &Value) {
     };
     text(
         s,
-        "panel",
+        "xr-input-card",
         "xr-active-source",
-        [28., 206., 544., 32.],
+        [14., 126., 544., 32.],
         if ready {
             active
         } else {
@@ -872,13 +920,15 @@ fn xr_controls(s: &mut Scene, state: &Value) {
         (2, "double_tap", "double_tap_enabled", "双敲切换透视"),
     ] {
         let y = 270. + i as f32 * 104.;
+        let row = format!("xr-card-{key}");
+        s.push(Widget::card(&row, [14., y - 10., 572., 90.], "tile.surface").parent("panel"));
         let enabled = ready && xr["capabilities"][key] == true;
         let on = prefs[field].as_bool();
         text(
             s,
-            "panel",
+            &row,
             &format!("xr-{key}-label"),
-            [28., y, 350., 34.],
+            [14., 10., 350., 34.],
             label,
             false,
         );
@@ -910,16 +960,16 @@ fn xr_controls(s: &mut Scene, state: &Value) {
         };
         text(
             s,
-            "panel",
+            &row,
             &format!("xr-{key}-status"),
-            [28., y + 38., 350., 28.],
+            [14., 48., 350., 28.],
             status,
             true,
         );
         s.push(
             Widget::button(
                 &format!("xr-{key}-toggle"),
-                [428., y, 144., 54.],
+                [414., 16., 144., 56.],
                 if on == Some(true) { "关闭" } else { "开启" },
                 &format!("xr-toggle:{key}"),
                 if on == Some(true) {
@@ -928,7 +978,7 @@ fn xr_controls(s: &mut Scene, state: &Value) {
                     "button.secondary"
                 },
             )
-            .parent("panel")
+            .parent(&row)
             .enabled(enabled && on.is_some()),
         );
     }
@@ -937,6 +987,9 @@ fn xr_controls(s: &mut Scene, state: &Value) {
     }
 }
 fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_result: &str) {
+    s.push(Widget::card("workspace-card", [14., 80., 572., 114.], "tile.surface").parent("panel"));
+    s.push(Widget::card("ime-card", [14., 201., 572., 116.], "tile.surface").parent("panel"));
+    s.push(Widget::card("device-card", [14., 325., 572., 135.], "tile.surface").parent("panel"));
     text(
         s,
         "panel",
@@ -949,16 +1002,16 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
         s,
         "panel",
         "details-back",
-        [452., 20., 120., 44.],
+        [452., 20., 120., 54.],
         "返回",
         "ui:details",
         true,
     );
     text(
         s,
-        "panel",
+        "workspace-card",
         "workspace-title",
-        [28., 90., 544., 30.],
+        [14., 10., 544., 30.],
         "工作区",
         false,
     );
@@ -966,7 +1019,7 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
         s.push(
             Widget::button(
                 &format!("workspace-{n}"),
-                [28. + n as f32 * 140., 132., 124., 46.],
+                [14. + n as f32 * 140., 52., 124., 54.],
                 &(n + 1).to_string(),
                 &format!("workspace:{n}"),
                 if active_workspace == Some(n) {
@@ -975,15 +1028,15 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
                     "button.secondary"
                 },
             )
-            .parent("panel"),
+            .parent("workspace-card"),
         );
     }
     let current = field(state, "ime", "current");
     text(
         s,
-        "panel",
+        "ime-card",
         "ime-status",
-        [28., 214., 544., 30.],
+        [14., 13., 544., 30.],
         &format!(
             "输入法 · {}",
             if current.is_empty() {
@@ -996,35 +1049,35 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
     );
     button(
         s,
-        "panel",
+        "ime-card",
         "ime-pinyin",
-        [28., 254., 264., 46.],
+        [14., 53., 264., 54.],
         "拼音",
         "ime:pinyin",
         available(state, "ime") && state["ime"]["state"]["pinyin_available"] == true,
     );
     button(
         s,
-        "panel",
+        "ime-card",
         "ime-us",
-        [308., 254., 264., 46.],
+        [294., 53., 264., 54.],
         "英文",
         "ime:keyboard-us",
         available(state, "ime"),
     );
     text(
         s,
-        "panel",
+        "device-card",
         "network-detail",
-        [28., 334., 544., 30.],
+        [14., 9., 544., 30.],
         &network_label(state),
         true,
     );
     text(
         s,
-        "panel",
+        "device-card",
         "wifi-detail",
-        [28., 372., 544., 28.],
+        [14., 47., 544., 28.],
         if state["network"]["state"]["wifi_device_available"] == true {
             "检测到无线设备"
         } else {
@@ -1047,9 +1100,9 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
     };
     text(
         s,
-        "panel",
+        "device-card",
         "audio-detail",
-        [28., 416., 544., 30.],
+        [14., 91., 544., 30.],
         &audio,
         true,
     );
@@ -1057,7 +1110,7 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
         s,
         "panel",
         "refresh",
-        [28., 470., 264., 46.],
+        [28., 470., 264., 54.],
         "刷新状态",
         "refresh",
         true,
@@ -1066,7 +1119,7 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
         s,
         "panel",
         "chinese",
-        [308., 470., 264., 46.],
+        [308., 470., 264., 54.],
         "提交中文示例",
         "chinese-commit",
         true,
@@ -1354,84 +1407,86 @@ fn keyboard(s: &mut Scene, state: &Value, panels: &Panels) {
         ),
     );
 }
-fn notifications(s: &mut Scene, state: &Value, notices: &[Notice]) {
+fn notifications(s: &mut Scene, state: &Value, notices: &[Notice], page: usize) {
     let p = spatial(
         s,
         "notifications-panel",
-        [600., 340.],
-        [0.60, 0.34],
+        [704., 498.],
+        [0.77, 0.545],
         [0., 1.69, -1.78],
-        None,
+        Some("notifications"),
     );
     text(
         s,
         &p,
         "notification-title",
-        [24., 20., 450., 36.],
-        "通知",
+        [28., 18., 390., 44.],
+        "通知中心",
         false,
     );
     button(
         s,
         &p,
-        "notifications-close",
-        [520., 18., 56., 40.],
-        "×",
-        "ui:notifications",
-        true,
+        "notice-clear",
+        [516., 15., 160., 54.],
+        "一键清空",
+        "notice-clear",
+        !notices.is_empty(),
     );
-    if let Some(notice) = notices.last() {
+    for (i, n) in notices.iter().enumerate() {
+        let card = format!("notice-{}", n.id);
+        s.push(
+            Widget::card(
+                &card,
+                [24., 86. + i as f32 * 108., 656., 96.],
+                "tile.surface",
+            )
+            .parent(&p),
+        );
+        let has_action = n.actions.len() >= 2;
         text(
             s,
-            &p,
-            "notice-summary",
-            [24., 86., 552., 32.],
-            &short(&notice.summary, 25),
+            &card,
+            &format!("{}-title", card),
+            [18., 8., 370., 34.],
+            &short(&n.summary, 18),
             false,
         );
-        for (i, line) in notice
-            .body
-            .chars()
-            .collect::<Vec<_>>()
-            .chunks(26)
-            .take(3)
-            .enumerate()
-        {
-            text(
+        text(
+            s,
+            &card,
+            &format!("{}-body", card),
+            [18., 50., 430., 32.],
+            &short(&n.body, 22),
+            true,
+        );
+        if has_action {
+            button(
                 s,
-                &p,
-                &format!("notice-body-{i}"),
-                [24., 132. + i as f32 * 34., 552., 30.],
-                &line.iter().collect::<String>(),
+                &card,
+                &format!("notice-action-{}", n.id),
+                [400., 17., 136., 56.],
+                &short(&n.actions[1], 6),
+                &format!("notice-action:{}:0", n.id),
                 true,
             );
         }
         button(
             s,
-            &p,
-            &format!("notice-close-{}", notice.id),
-            [24., 274., 264., 44.],
-            "关闭通知",
-            &format!("notice-close:{}", notice.id),
+            &card,
+            &format!("notice-close-{}", n.id),
+            [546., 17., 92., 56.],
+            "关闭",
+            &format!("notice-close:{}", n.id),
             true,
         );
-        if let Some(label) = notice.actions.get(1) {
-            button(
-                s,
-                &p,
-                &format!("notice-action-{}", notice.id),
-                [308., 274., 264., 44.],
-                &short(label, 12),
-                &format!("notice-action:{}:0", notice.id),
-                true,
-            );
-        }
-    } else {
+    }
+    if notices.is_empty() {
         text(
             s,
             &p,
             "notice-empty",
-            [24., 118., 552., 36.],
+            [28., 112., 640., 44.],
             if state["notifications"]["owned_in_isolated_bus"] == true {
                 "暂无通知"
             } else {
@@ -1440,56 +1495,73 @@ fn notifications(s: &mut Scene, state: &Value, notices: &[Notice]) {
             true,
         );
     }
+    let count = state["notifications"]["count"].as_u64().unwrap_or(0) as usize;
+    if count > 3 {
+        button(
+            s,
+            &p,
+            "notice-prev",
+            [24., 423., 152., 52.],
+            "上一页",
+            "notice-prev",
+            page > 0,
+        );
+        text(
+            s,
+            &p,
+            "notice-page",
+            [277., 428., 160., 42.],
+            &format!("{} / {}", page + 1, count.div_ceil(3)),
+            true,
+        );
+        button(
+            s,
+            &p,
+            "notice-next",
+            [528., 423., 152., 52.],
+            "下一页",
+            "notice-next",
+            (page + 1) * 3 < count,
+        );
+    }
 }
 fn clipboard_panel(s: &mut Scene, clipboard: Option<&str>) {
     let p = spatial(
         s,
         "clipboard-panel",
-        [600., 300.],
-        [0.60, 0.30],
+        [704., 354.],
+        [0.77, 0.387],
         [-1.18, 1.6, -1.74],
-        None,
+        Some("clipboard"),
     );
     text(
         s,
         &p,
         "clipboard-title",
-        [24., 20., 450., 36.],
+        [28., 18., 630., 44.],
         "剪贴板",
         false,
     );
-    button(
-        s,
-        &p,
-        "clipboard-close",
-        [520., 18., 56., 40.],
-        "×",
-        "ui:clipboard",
-        true,
-    );
-    if let Some(value) = clipboard {
-        for (i, line) in value
-            .chars()
-            .collect::<Vec<_>>()
-            .chunks(26)
-            .take(3)
-            .enumerate()
-        {
+    let card = "clipboard-preview";
+    s.push(Widget::card(card, [24., 80., 656., 148.], "tile.surface").parent(&p));
+    if let Some(value) = clipboard.filter(|text| !text.is_empty()) {
+        let chars: Vec<_> = value.chars().take(75).collect();
+        for (i, line) in chars.chunks(25).enumerate() {
             text(
                 s,
-                &p,
+                card,
                 &format!("clipboard-text-{i}"),
-                [24., 90. + i as f32 * 34., 552., 30.],
+                [18., 12. + i as f32 * 40., 620., 36.],
                 &line.iter().collect::<String>(),
-                true,
+                false,
             );
         }
     } else {
         text(
             s,
-            &p,
+            card,
             "clipboard-empty",
-            [24., 100., 552., 32.],
+            [18., 48., 620., 44.],
             "剪贴板为空",
             true,
         );
@@ -1498,7 +1570,7 @@ fn clipboard_panel(s: &mut Scene, clipboard: Option<&str>) {
         s,
         &p,
         "clipboard-copy",
-        [24., 234., 264., 44.],
+        [24., 256., 320., 68.],
         "复制选中内容",
         "shortcut:copy",
         true,
@@ -1507,10 +1579,10 @@ fn clipboard_panel(s: &mut Scene, clipboard: Option<&str>) {
         s,
         &p,
         "clipboard-paste",
-        [308., 234., 264., 44.],
+        [360., 256., 320., 68.],
         "粘贴到窗口",
         "shortcut:paste",
-        clipboard.is_some(),
+        clipboard.is_some_and(|text| !text.is_empty()),
     );
 }
 

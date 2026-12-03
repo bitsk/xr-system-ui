@@ -44,6 +44,7 @@ pub enum Request {
     Radio(bool),
     Connect { ap: AccessPoint, password: String },
     Disconnect(AccessPoint),
+    Forget(AccessPoint),
 }
 impl Request {
     pub fn name(&self) -> &'static str {
@@ -52,6 +53,7 @@ impl Request {
             Self::Radio(_) => "radio",
             Self::Connect { .. } => "connect",
             Self::Disconnect(_) => "disconnect",
+            Self::Forget(_) => "forget",
         }
     }
 }
@@ -325,6 +327,13 @@ pub async fn execute(request: Request) -> Result<Value> {
                     count += 1;
                 }
                 ensure!(count > 0, "没有可用的无线设备");
+            }
+            Request::Forget(ap) => {
+                let saved = ap.saved.as_deref().context("没有已保存的连接")?;
+                proxy(&bus, saved, &format!("{NM}.Settings.Connection"))
+                    .await?
+                    .call::<_, _, ()>("Delete", &())
+                    .await?;
             }
             Request::Disconnect(ap) => {
                 proxy(&bus, &ap.device, &format!("{NM}.Device"))

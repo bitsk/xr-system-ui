@@ -34,15 +34,25 @@ pub struct NoticeStore {
     revision: AtomicU64,
 }
 impl NoticeStore {
-    pub fn updated_preview(&self, revision: &mut u64) -> Option<(usize, Vec<Notice>)> {
+    pub fn updated_preview(
+        &self,
+        revision: &mut u64,
+        page: &mut usize,
+    ) -> Option<(usize, Vec<Notice>)> {
         let current = self.revision.load(Ordering::Acquire);
         if *revision == current {
             return None;
         }
         let entries = self.entries.lock().unwrap();
         *revision = self.revision.load(Ordering::Relaxed);
-        let mut preview: Vec<_> = entries.values().rev().take(2).cloned().collect();
-        preview.reverse();
+        *page = (*page).min(entries.len().saturating_sub(1) / 3);
+        let preview = entries
+            .values()
+            .rev()
+            .skip(*page * 3)
+            .take(3)
+            .cloned()
+            .collect();
         Some((entries.len(), preview))
     }
     fn remove(&self, id: u32) -> bool {
@@ -229,6 +239,13 @@ impl NotificationServer {
         for id in expired {
             Notifications::notification_closed(&SignalEmitter::new(&self.connection, PATH)?, id, 1)
                 .await?;
+        }
+        Ok(())
+    }
+    pub async fn dismiss_all(&self) -> Result<()> {
+        let ids: Vec<_> = self.store.entries.lock().unwrap().keys().copied().collect();
+        for id in ids {
+            self.dismiss(id, 2).await?;
         }
         Ok(())
     }
