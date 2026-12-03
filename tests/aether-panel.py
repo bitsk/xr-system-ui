@@ -81,15 +81,20 @@ with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             ),
             {},
         )
+        marker = m.get("selection_marker")
+        if marker:
+            prefix = f"aether-selection:shell-panel:component:{peer['component_id']}:control-space:"
+            assert marker.startswith(prefix), marker
+            marker = marker[len(prefix):]
         return (
-            m.get("selection_marker"),
+            marker,
             m["selection_raster_changes"],
             peer.get("scene_revision"),
         )
 
     for i in range(100):
         old = current()
-        if old[0] == "aether-selection:theme-qingkong" and old[1]:
+        if old[0] == "theme-qingkong" and old[1]:
             break
         time.sleep(0.08)
     else:
@@ -114,7 +119,7 @@ with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
         time.sleep(0.65)
         sample = current()
         print(preset, sample, flush=True)
-        assert sample == (f"aether-selection:theme-{preset}", base[1], base[2])
+        assert sample == (f"theme-{preset}", base[1], base[2])
     print("initial", base, "unchanged raster and UI scene across all transitions")
     subprocess.run(
         [target / "xr-shellctl", "--socket", wm_socket, "--request", "SetAetherPreset",
@@ -124,7 +129,7 @@ with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
     wm.stdin.write(b"settle\n")
     for _ in range(100):
         settled = current()
-        if settled == ("aether-selection:theme-xingye", base[1] + 1, base[2]):
+        if settled == ("theme-xingye", base[1] + 1, base[2]):
             break
         time.sleep(0.025)
     else:
