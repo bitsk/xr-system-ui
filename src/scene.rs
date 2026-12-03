@@ -22,6 +22,7 @@ pub struct Panels {
     pub clipboard: bool,
     pub details: bool,
     pub wifi: bool,
+    pub bluetooth: bool,
     pub keyboard_page: KeyboardPage,
     pub keys: crate::keyboard::Modifiers,
 }
@@ -37,6 +38,7 @@ impl Default for Panels {
             clipboard: false,
             details: false,
             wifi: false,
+            bluetooth:false,
             keyboard_page: KeyboardPage::Letters,
             keys: Default::default(),
         }
@@ -44,7 +46,8 @@ impl Default for Panels {
 }
 impl Panels {
     pub fn command(&mut self, panel: &str, intent: &str) -> bool {
-        if panel == "control" && intent == "toggle" && self.wifi {
+        if panel == "control" && intent == "toggle" && (self.wifi || self.bluetooth) {
+            self.bluetooth = false;
             self.wifi = false;
             self.control = true;
             self.details = false;
@@ -62,6 +65,7 @@ impl Panels {
             "clipboard" => &mut self.clipboard,
             "details" => &mut self.details,
             "wifi" => &mut self.wifi,
+            "bluetooth" => &mut self.bluetooth,
             _ => return false,
         };
         *value = match intent {
@@ -70,14 +74,18 @@ impl Panels {
             "toggle" => !*value,
             _ => return false,
         };
+        if panel=="bluetooth" && self.bluetooth {self.wifi=false;}
+        if panel=="wifi" && self.wifi {self.bluetooth=false;}
         if panel == "xr" && self.xr {
             self.control = true;
             self.details = false;
+            self.bluetooth = false;
             self.wifi = false;
         }
         if panel == "control" && self.control {
             self.xr = false;
             self.details = false;
+            self.bluetooth = false;
             self.wifi = false;
         }
         true
@@ -272,7 +280,7 @@ pub fn build(
             );
         }
     }
-    if panels.control && !panels.wifi {
+    if panels.control && !panels.wifi && !panels.bluetooth {
         let (logical, physical) = if panels.xr || panels.details {
             ([600., 700.], [0.60, 0.70])
         } else {
@@ -677,8 +685,8 @@ fn control(s: &mut Scene, state: &Value, volume_preview: Option<f32>) {
             "xr-bluetooth-symbolic",
             "蓝牙",
             switch(bluetooth),
-            "bluetooth-toggle",
-            bluetooth.is_some(),
+            "ui:bluetooth",
+            true,
             bluetooth == Some(true),
         ),
         (

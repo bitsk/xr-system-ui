@@ -1,3 +1,9 @@
+xr-system-ui (0.3.8+lumen10) unstable; urgency=medium
+
+  * Open a managed Bluetooth quick panel and consume the session broker.
+
+ -- bits <bigbits@hackx.cc>  Thu, 03 Dec 2026 21:14:17 +0800
+
 xr-system-ui (0.3.8+lumen9) unstable; urgency=medium
 
   * Unify managed panels, secure Wi-Fi entry, notification cards and clipboard actions.

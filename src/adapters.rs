@@ -373,37 +373,23 @@ async fn xr_controls() -> Result<Value> {
     }
     Ok(state)
 }
-async fn bluetooth(power: Option<bool>) -> Result<Value> {
-    timeout(Duration::from_secs(3), async {
-        let bus = Connection::system().await?;
-        let manager =
-            Proxy::new(&bus, "org.bluez", "/", "org.freedesktop.DBus.ObjectManager").await?;
-        let objects: zbus::fdo::ManagedObjects = manager.call("GetManagedObjects", &()).await?;
-        let path = objects
-            .iter()
-            .filter(|(_, interfaces)| {
-                interfaces
-                    .keys()
-                    .any(|i| i.as_str() == "org.bluez.Adapter1")
-            })
-            .map(|(path, _)| path.as_str())
-            .min()
-            .context("No Bluetooth adapter")?;
-        let adapter = Proxy::new(&bus, "org.bluez", path, "org.bluez.Adapter1").await?;
-        if let Some(value) = power {
-            adapter.set_property("Powered", value).await?;
-        }
-        let powered: bool = adapter.get_property("Powered").await?;
-        ensure!(
-            power.is_none_or(|requested| requested == powered),
-            "Bluetooth power readback mismatch"
-        );
-        Ok(json!({"powered":powered}))
-    })
-    .await
-    .context("Bluetooth adapter timed out")?
+pub fn bluetooth_request(value: Value) -> Result<Value> {
+    let runtime=std::env::var_os("XDG_RUNTIME_DIR").context("missing runtime directory")?;
+    let peer=xr_component_ipc::SeqPacket::connect(&std::path::PathBuf::from(runtime).join("xr-settings/control.sock"))?;
+    peer.send(&json!({"action":"bluetooth","value":value}),&[])?;
+    let reply=peer.recv(10000)?.context("Bluetooth broker timed out")?;
+    ensure!(reply.fds.is_empty() && reply.message["ok"]==true,"{}",reply.message["error"].as_str().unwrap_or("Bluetooth request rejected"));
+    Ok(reply.message["result"].clone())
 }
-
+async fn bluetooth(power: Option<bool>) -> Result<Value> {
+    tokio::task::spawn_blocking(move || {
+        if let Some(on)=power { bluetooth_request(json!({"client":"quick","op":if on {"on"} else {"off"}}))?; }
+        let status=bluetooth_request(json!({"client":"quick","op":"state"}))?;
+        let powered=status["powered"].as_bool().context("missing adapter power")?;
+        ensure!(power.is_none_or(|on|on==powered),"Bluetooth power readback mismatch");
+        Ok(json!({"powered":powered}))
+    }).await?
+}
 pub fn controllers(startup: bool) -> Result<Value> {
     let runtime=std::env::var_os("XDG_RUNTIME_DIR").context("missing runtime directory")?;
     let peer=xr_component_ipc::SeqPacket::connect(&std::path::PathBuf::from(runtime).join("xr-settings/control.sock"))?;

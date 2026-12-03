@@ -476,9 +476,11 @@ async fn scene_loop(
         ..Default::default()
     };
     let mut wifi = wifi::Wifi::default();
+    let mut bluetooth=xr_spatial_kit::bluetooth::BluetoothPanel::new("quick", adapters::bluetooth_request);
     while !quit.load(Ordering::Relaxed)
         && (o.seconds == 0 || start.elapsed() < Duration::from_secs(o.seconds))
     {
+        if bluetooth.update(panels.bluetooth)? {rebuild_pending=true;}
         if let Some(server) = server {
             server.expire().await?;
         }
@@ -584,7 +586,7 @@ async fn scene_loop(
             system["workspace"] =
                 json!({"available":active_workspace.is_some(),"active_workspace":active_workspace});
             system["taskbar"] = json!({"available":true,"mode":taskbar_mode});
-            system["panels"] = json!({"control":panels.control,"keyboard":panels.keyboard,"notifications":panels.notifications,"clipboard":panels.clipboard,"details":panels.details,"wifi":panels.wifi,"keyboard_page":match panels.keyboard_page {scene::KeyboardPage::Letters => "letters",scene::KeyboardPage::Symbols => "symbols",scene::KeyboardPage::Chinese => "chinese"}});
+            system["panels"] = json!({"control":panels.control,"keyboard":panels.keyboard,"notifications":panels.notifications,"clipboard":panels.clipboard,"details":panels.details,"wifi":panels.wifi,"bluetooth":panels.bluetooth,"keyboard_page":match panels.keyboard_page {scene::KeyboardPage::Letters => "letters",scene::KeyboardPage::Symbols => "symbols",scene::KeyboardPage::Chinese => "chinese"}});
             system["wifi_ui"] = json!({"busy":wifi.busy,"selected":wifi.selected.as_ref().map(|ap|&ap.id),"editing":wifi.editing,"message":wifi.message});
             if system != last_system {
                 client.send("SystemState", system.clone(), &[])?;
@@ -595,7 +597,7 @@ async fn scene_loop(
             scene_dirty = false;
         }
         if rebuild_pending && !pending {
-            let built = scene::build(
+            let mut built = scene::build(
                 &last_system,
                 &notices,
                 active_workspace,
@@ -609,6 +611,11 @@ async fn scene_loop(
                     .and_then(|_| widgets.get("volume"))
                     .map(|widget| widget.value.round()),
             );
+            if panels.bluetooth {
+                let parent=scene::spatial(&mut built,"bluetooth-panel",[760.,510.],[0.88,0.591],[0.,1.63,-1.65],Some("bluetooth"));
+                xr_spatial_kit::bluetooth::cards(&mut built,&parent,[18.,18.,724.,474.],&bluetooth.state);
+            }
+
             let (model, fresh) = built.delta(&accepted);
             if !model.is_empty() {
                 widgets = built
@@ -877,7 +884,7 @@ async fn scene_loop(
                         continue;
                     };
                     let action = action.as_str();
-                    if let Some(key) = action.strip_prefix("secure:") {
+                    if let Some(op)=action.strip_prefix("bt:") {bluetooth.action(op)?;} else if let Some(key) = action.strip_prefix("secure:") {
                         wifi.edit_key(key, clipboard.as_deref());
                         scene_dirty = true;
                     } else if let Some(intent) = action.strip_prefix("wifi:") {
@@ -928,11 +935,6 @@ async fn scene_loop(
                             &[],
                         )?;
                         requests_by_id.insert(id, action.into());
-                    } else if action == "bluetooth-toggle" {
-                        let on = state["bluetooth"]["state"]["powered"]
-                            .as_bool()
-                            .context("Bluetooth power unavailable")?;
-                        requests.send(("bluetooth".into(), Some((!on).to_string())))?;
                     } else if action == "launcher-toggle" {
                         let id = client.send(
                             "ComponentIntent",
