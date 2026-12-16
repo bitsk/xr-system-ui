@@ -669,6 +669,8 @@ mod tests {
         assert_eq!(wifi.password, "新密码");
         wifi.confirming = true;
         let scene = render(&wifi);
+        let mut ids = std::collections::BTreeSet::new();
+        assert!(scene.widgets.iter().all(|w| ids.insert(&w.id)));
         assert!(scene.widgets.iter().any(|w| w.action_id == "wifi:confirm"));
         assert!(!scene.widgets.iter().any(|w| w.action_id == "wifi:forget"));
         assert!(panels.route(&wifi, &Value::Null).modal);

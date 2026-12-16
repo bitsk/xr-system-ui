@@ -290,7 +290,15 @@ pub fn build(
                     "navigate-back",
                     [24., 14.],
                 );
-                xr_spatial_kit::bluetooth::cards(&mut s, "panel", [18., 92., 724., 474.], bt);
+                text(
+                    &mut s,
+                    "panel",
+                    "bluetooth-title",
+                    [112., 24., 440., 42.],
+                    "蓝牙",
+                    false,
+                );
+                xr_spatial_kit::bluetooth::cards(&mut s, "panel", [18., 92., 724., 540.], bt);
                 760.
             }
             Page::Notifications => {
