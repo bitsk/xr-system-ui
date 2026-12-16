@@ -55,6 +55,16 @@ impl NoticeStore {
             .collect();
         Some((entries.len(), preview))
     }
+    // Check and drain under the same lock so a later replacement cannot be dismissed.
+    fn take_confirmed(&self, revision: u64) -> Vec<u32> {
+        let mut entries = self.entries.lock().unwrap();
+        if self.revision.load(Ordering::Relaxed) != revision || entries.is_empty() {
+            return Vec::new();
+        }
+        self.revision.fetch_add(1, Ordering::Release);
+        std::mem::take(&mut *entries).into_keys().collect()
+    }
+
     fn remove(&self, id: u32) -> bool {
         let mut entries = self.entries.lock().unwrap();
         if entries.remove(&id).is_none() {
@@ -64,6 +74,28 @@ impl NoticeStore {
         true
     }
 }
+#[cfg(test)]
+#[test]
+fn confirmation_only_clears_the_revision_presented() {
+    let store = NoticeStore::default();
+    store.entries.lock().unwrap().insert(
+        1,
+        Notice {
+            id: 1,
+            app: "test".into(),
+            summary: "replacement".into(),
+            body: String::new(),
+            actions: vec![],
+            deadline: None,
+        },
+    );
+    store.revision.store(2, Ordering::Release);
+    assert!(store.take_confirmed(1).is_empty());
+    assert_eq!(store.take_confirmed(2), [1]);
+    assert!(store.take_confirmed(2).is_empty());
+    assert_eq!(store.revision.load(Ordering::Acquire), 3);
+}
+
 struct Notifications {
     store: Arc<NoticeStore>,
 }
@@ -242,10 +274,10 @@ impl NotificationServer {
         }
         Ok(())
     }
-    pub async fn dismiss_all(&self) -> Result<()> {
-        let ids: Vec<_> = self.store.entries.lock().unwrap().keys().copied().collect();
-        for id in ids {
-            self.dismiss(id, 2).await?;
+    pub async fn dismiss_all(&self, revision: u64) -> Result<()> {
+        let emitter = SignalEmitter::new(&self.connection, PATH)?;
+        for id in self.store.take_confirmed(revision) {
+            Notifications::notification_closed(&emitter, id, 2).await?;
         }
         Ok(())
     }

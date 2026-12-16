@@ -500,6 +500,9 @@ async fn scene_loop(
                 .updated_preview(&mut notice_revision, &mut panels.notice_page)
         }) {
             (notification_count, notices) = preview;
+            if panels.clear_revision.is_some_and(|r| r != notice_revision) {
+                panels.clear_revision = None;
+            }
             scene_dirty = true;
         }
         while let Ok(update) = updates.try_recv() {
@@ -655,7 +658,7 @@ async fn scene_loop(
             || panels.page == Page::Wifi && wifi.editing)
         {
             repeat = None;
-            panels.keys.clear_latches();
+            panels.reset_keyboard();
         }
         if let Some(held) = &mut repeat {
             if interactions
@@ -771,6 +774,7 @@ async fn scene_loop(
                     // ClipboardChanged carries an authoritative full selection.
                 }
                 "ClipboardChanged" => {
+                    panels.clipboard_expanded = false;
                     clipboard = payload["text"].as_str().map(str::to_owned);
                     last_result = if clipboard.is_some() {
                         "已收到真实Wayland剪贴板更新"
@@ -791,7 +795,9 @@ async fn scene_loop(
                     let intent = payload["intent"]
                         .as_str()
                         .context("component command missing intent")?;
-                    if panel == "control" && !panels.route(&wifi, &bluetooth.state).accepts(payload)
+                    if (panel == "control"
+                        && !panels.route(&wifi, &bluetooth.state).accepts(payload))
+                        || (panel == "keyboard" && !panels.keyboard_route().accepts(payload))
                     {
                         continue;
                     }
@@ -799,6 +805,10 @@ async fn scene_loop(
                         go_back(&mut panels, &mut wifi, &mut bluetooth)?;
                         scene_dirty = true;
                     } else if panels.command(panel, intent) {
+                        if panel == "keyboard" && matches!(intent, "hide" | "back") {
+                            repeat = None;
+                            wifi.keys.clear_latches();
+                        }
                         if panel == "keyboard" && wifi.editing && intent == "hide" {
                             wifi.edit_key("key:28", None);
                         }
@@ -915,6 +925,16 @@ async fn scene_loop(
                         bluetooth.action(op)?;
                         panels.bluetooth_state = bluetooth.state.clone();
                         scene_dirty = true;
+                    } else if matches!(action, "key:1" | "secure:key:1") {
+                        repeat = None;
+                        wifi.keys.clear_latches();
+                        if !panels.command("keyboard", "back") {
+                            panels.command("keyboard", "hide");
+                            if wifi.editing {
+                                wifi.edit_key("key:1", None);
+                            }
+                        }
+                        scene_dirty = true;
                     } else if let Some(key) = action.strip_prefix("secure:") {
                         wifi.edit_key(key, clipboard.as_deref());
                         scene_dirty = true;
@@ -1020,24 +1040,12 @@ async fn scene_loop(
                             &[],
                         )?;
                         requests_by_id.insert(id, action.into());
-                    } else if action == "clipboard-copy" {
-                        let id=client.send("ClipboardSet",json!({"mime_type":"text/plain;charset=utf-8","text":"UKUI XR 复制测试"}),&[])?;
-                        requests_by_id.insert(id, action.into());
-                    } else if action == "clipboard-paste" {
-                        if let Some(text) = &clipboard {
-                            let id = client.send("TextCommit", json!({"text":text}), &[])?;
-                            requests_by_id.insert(id, action.into());
-                        }
-                    } else if action == "chinese-commit" {
-                        let id =
-                            client.send("TextCommit", json!({"text":"你好，openKylin XR"}), &[])?;
-                        requests_by_id.insert(id, action.into());
+                    } else if action == "clipboard-expand" && panels.page == Page::Clipboard {
+                        panels.clipboard_expanded = true;
+                        scene_dirty = true;
                     } else if let Some(text) = action.strip_prefix("type:") {
                         client.send("TextCommit", json!({"text":text}), &[])?;
                         scene_dirty |= panels.keys.clear_latches();
-                    } else if action == "key:1" {
-                        panels.keyboard = false;
-                        scene_dirty = true;
                     } else if let Some(code) = action.strip_prefix("key:") {
                         let keys = code
                             .split('+')
@@ -1045,10 +1053,14 @@ async fn scene_loop(
                             .collect::<Result<Vec<_>, _>>()?;
                         send_chord(&mut client, &panels.keys.chord(&keys))?;
                         scene_dirty |= panels.keys.clear_latches();
-                    } else if action == "notice-clear" {
-                        if let Some(s) = server {
-                            s.dismiss_all().await?;
+                    } else if action == "notice-clear" && panels.page == Page::Notifications {
+                        panels.clear_revision = Some(notice_revision);
+                        scene_dirty = true;
+                    } else if action == "notice-confirm" && panels.page == Page::Notifications {
+                        if let (Some(s), Some(revision)) = (server, panels.clear_revision.take()) {
+                            s.dismiss_all(revision).await?;
                         }
+                        scene_dirty = true;
                     } else if action == "notice-prev" || action == "notice-next" {
                         panels.notice_page = if action == "notice-prev" {
                             panels.notice_page.saturating_sub(1)
@@ -1083,6 +1095,8 @@ fn go_back(
     bluetooth: &mut xr_spatial_kit::bluetooth::BluetoothPanel,
 ) -> Result<()> {
     match panels.page {
+        Page::Notifications if panels.clear_revision.is_some() => panels.clear_revision = None,
+        Page::Clipboard if panels.clipboard_expanded => panels.clipboard_expanded = false,
         Page::Wifi if wifi.editing => wifi.edit_key("key:1", None),
         Page::Wifi if wifi.confirming => wifi.confirming = false,
         Page::Wifi if wifi.selected.is_some() => wifi.back(),

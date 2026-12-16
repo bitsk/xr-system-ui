@@ -1,3 +1,9 @@
+xr-system-ui (0.3.8+lumen13) unstable; urgency=medium
+
+  * Keep notification confirmation, clipboard previews and keyboard pages in their owning panel.
+
+ -- openKylin XR SIG <xr@lists.openkylin.top>  Wed, 16 Dec 2026 18:13:37 +0800
+
 xr-system-ui (0.3.8+lumen12) unstable; urgency=medium
 
   * Keep quick settings pages and their confirmation controls in one spatial frame.

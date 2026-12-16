@@ -30,23 +30,46 @@ pub struct Panels {
     pub bluetooth_state: Value,
     pub keyboard: bool,
     pub notice_page: usize,
+    pub clear_revision: Option<u64>,
+    pub clipboard_expanded: bool,
     pub pair_guide_dismissed: bool,
     pub keyboard_page: KeyboardPage,
     pub keys: crate::keyboard::Modifiers,
 }
 impl Panels {
+    pub fn keyboard_route(&self) -> xr_component_ipc::PanelRoute {
+        let page: &[&str] = match self.keyboard_page {
+            KeyboardPage::Letters => &[],
+            KeyboardPage::Symbols => &["symbols"],
+            KeyboardPage::Chinese => &["punctuation"],
+        };
+        xr_component_ipc::PanelRoute::new(xr_component_ipc::PanelLayer::Keyboard, page, false)
+    }
+
+    pub fn reset_keyboard(&mut self) {
+        self.keyboard_page = KeyboardPage::Letters;
+        self.keys.clear_latches();
+    }
+
     pub fn command(&mut self, panel: &str, intent: &str) -> bool {
         if panel == "pair-guide" && intent == "hide" {
             self.pair_guide_dismissed = true;
             return true;
         }
         if panel == "keyboard" {
+            if intent == "back" && self.keyboard_page != KeyboardPage::Letters {
+                self.reset_keyboard();
+                return true;
+            }
             self.keyboard = match intent {
                 "show" => true,
                 "hide" => false,
                 "toggle" => !self.keyboard,
                 _ => return false,
             };
+            if !self.keyboard {
+                self.reset_keyboard();
+            }
             return true;
         }
         let target = match panel {
@@ -72,8 +95,15 @@ impl Panels {
             "show" | "toggle" => target,
             _ => return false,
         };
+        if self.page != Page::Notifications {
+            self.clear_revision = None;
+        }
+        if self.page != Page::Clipboard {
+            self.clipboard_expanded = false;
+        }
         if self.page == Page::Wifi {
             self.keyboard = false;
+            self.reset_keyboard();
         }
         true
     }
@@ -86,10 +116,12 @@ impl Panels {
             Page::Details => &["details"],
             Page::Bluetooth => &["bluetooth"],
             Page::Notifications => &["notifications"],
+            Page::Clipboard if self.clipboard_expanded => &["clipboard", "preview"],
             Page::Clipboard => &["clipboard"],
             Page::Hidden | Page::Home => &[],
         };
-        let modal = self.page == Page::Wifi && wifi.confirming
+        let modal = self.page == Page::Notifications && self.clear_revision.is_some()
+            || self.page == Page::Wifi && wifi.confirming
             || self.page == Page::Bluetooth && xr_spatial_kit::bluetooth::modal(bt);
         xr_component_ipc::PanelRoute::new(xr_component_ipc::PanelLayer::Quick, path, modal)
     }
@@ -302,11 +334,11 @@ pub fn build(
                 760.
             }
             Page::Notifications => {
-                notifications(&mut s, state, notices, panels.notice_page);
+                notifications(&mut s, state, notices, panels);
                 704.
             }
             Page::Clipboard => {
-                clipboard_panel(&mut s, clipboard);
+                clipboard_panel(&mut s, clipboard, panels.clipboard_expanded);
                 704.
             }
             Page::Hidden => unreachable!(),
@@ -1120,10 +1152,10 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
     button(
         s,
         "panel",
-        "chinese",
+        "keyboard-toggle",
         [308., 470., 264., 54.],
-        "提交中文示例",
-        "chinese-commit",
+        "空间键盘",
+        "ui:keyboard",
         true,
     );
     text(
@@ -1192,7 +1224,7 @@ fn keyboard(s: &mut Scene, state: &Value, panels: &Panels) {
         ),
         "keyboard",
         p,
-        xr_component_ipc::PanelRoute::new(xr_component_ipc::PanelLayer::Keyboard, &[], false),
+        panels.keyboard_route(),
     );
     let mut cap = |id: &str, x, y, width, label: &str, action: &str, lit| {
         let style = if lit {
@@ -1416,7 +1448,8 @@ fn keyboard(s: &mut Scene, state: &Value, panels: &Panels) {
         ),
     );
 }
-fn notifications(s: &mut Scene, state: &Value, notices: &[Notice], page: usize) {
+fn notifications(s: &mut Scene, state: &Value, notices: &[Notice], panels: &Panels) {
+    let page = panels.notice_page;
     let p = "panel";
     controls::back(s, p, "notification-back", "navigate-back", [24., 14.]);
     text(
@@ -1427,12 +1460,24 @@ fn notifications(s: &mut Scene, state: &Value, notices: &[Notice], page: usize) 
         "通知中心",
         false,
     );
+    if panels.clear_revision.is_some() {
+        controls::confirmation(
+            s,
+            p,
+            [32., 148., 640., 268.],
+            "清空所有通知？",
+            "这会移除通知中心的所有消息。",
+            ("navigate-back", "取消"),
+            ("notice-confirm", "清空"),
+        );
+        return;
+    }
     button(
         s,
         &p,
         "notice-clear",
         [516., 15., 160., 54.],
-        "一键清空",
+        "全部清空",
         "notice-clear",
         !notices.is_empty(),
     );
@@ -1528,7 +1573,7 @@ fn notifications(s: &mut Scene, state: &Value, notices: &[Notice], page: usize) 
         );
     }
 }
-fn clipboard_panel(s: &mut Scene, clipboard: Option<&str>) {
+fn clipboard_panel(s: &mut Scene, clipboard: Option<&str>, expanded: bool) {
     let p = "panel";
     controls::back(s, p, "clipboard-back", "navigate-back", [24., 14.]);
     text(
@@ -1540,6 +1585,41 @@ fn clipboard_panel(s: &mut Scene, clipboard: Option<&str>) {
         false,
     );
     let card = "clipboard-preview";
+    if expanded {
+        s.push(Widget::card(card, [24., 92., 656., 446.], "tile.surface").parent(p));
+        let chars: Vec<_> = clipboard.unwrap_or_default().chars().take(251).collect();
+        for (i, row) in chars[..chars.len().min(250)].chunks(25).enumerate() {
+            text(
+                s,
+                card,
+                &format!("preview-line-{i}"),
+                [18., 14. + i as f32 * 41., 620., 38.],
+                &row.iter().collect::<String>(),
+                false,
+            );
+        }
+        if chars.len() > 250 {
+            controls::notice(
+                s,
+                p,
+                "preview-limit",
+                [24., 552., 656., 42.],
+                "仅预览前 250 个字符，粘贴时保留完整内容",
+            );
+        }
+        return;
+    }
+    if clipboard.is_some_and(|value| value.chars().nth(75).is_some()) {
+        controls::pill(
+            s,
+            p,
+            "clipboard-expand",
+            [24., 348., 656., 64.],
+            "展开预览",
+            "clipboard-expand",
+            false,
+        );
+    }
     s.push(Widget::card(card, [24., 80., 656., 148.], "tile.surface").parent(p));
     if let Some(value) = clipboard.filter(|text| !text.is_empty()) {
         let chars: Vec<_> = value.chars().take(75).collect();
@@ -1587,6 +1667,54 @@ fn clipboard_panel(s: &mut Scene, clipboard: Option<&str>) {
 mod controller_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn confirmation_preview_and_keyboard_have_distinct_back_targets() {
+        let wifi = crate::wifi::Wifi::default();
+        let mut panels = Panels {
+            page: Page::Notifications,
+            clear_revision: Some(4),
+            ..Default::default()
+        };
+        let clipboard = "隐私".repeat(130);
+        let render =
+            |p: &Panels| build(&json!({}), &[], None, Some(&clipboard), "", p, &wifi, None);
+        let confirmation = render(&panels);
+        let actions: Vec<_> = confirmation
+            .widgets
+            .iter()
+            .map(|w| w.action_id.as_str())
+            .collect();
+        assert!(actions.contains(&"notice-confirm") && actions.contains(&"navigate-back"));
+        assert!(!actions.contains(&"notice-clear"));
+        let modal = panels.route(&wifi, &Value::Null);
+        assert!(modal.modal);
+        panels.command("clipboard", "show");
+        assert!(panels.clear_revision.is_none());
+        assert!(
+            render(&panels)
+                .widgets
+                .iter()
+                .any(|w| w.action_id == "clipboard-expand")
+        );
+        panels.clipboard_expanded = true;
+        let preview = panels.route(&wifi, &Value::Null);
+        assert_eq!(preview.path, ["clipboard", "preview"]);
+        assert!(!preview.accepts(&json!({"route":modal})));
+        assert!(
+            render(&panels)
+                .widgets
+                .iter()
+                .any(|w| w.id == "preview-limit")
+        );
+        panels.command("keyboard", "show");
+        panels.keyboard_page = KeyboardPage::Symbols;
+        let symbols = panels.keyboard_route();
+        assert!(panels.command("keyboard", "back") && panels.keyboard);
+        assert!(!panels.keyboard_route().accepts(&json!({"route":symbols})));
+        assert!(panels.command("keyboard", "hide") && !panels.keyboard);
+        assert_eq!(panels.route(&wifi, &Value::Null), preview);
+    }
 
     #[test]
     fn discovery_guide_and_power_follow_receiver_state() {
