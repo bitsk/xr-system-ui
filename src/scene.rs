@@ -11,84 +11,87 @@ pub enum KeyboardPage {
     Chinese,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    Hidden,
+    #[default]
+    Home,
+    Wifi,
+    Bluetooth,
+    Xr,
+    Details,
+    Notifications,
+    Clipboard,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Panels {
-    pub control: bool,
-    pub xr: bool,
+    pub page: Page,
+    pub bluetooth_state: Value,
     pub keyboard: bool,
-    pub notifications: bool,
     pub notice_page: usize,
     pub pair_guide_dismissed: bool,
-    pub clipboard: bool,
-    pub details: bool,
-    pub wifi: bool,
-    pub bluetooth: bool,
     pub keyboard_page: KeyboardPage,
     pub keys: crate::keyboard::Modifiers,
 }
-impl Default for Panels {
-    fn default() -> Self {
-        Self {
-            control: true,
-            xr: false,
-            keyboard: false,
-            notifications: false,
-            notice_page: 0,
-            pair_guide_dismissed: false,
-            clipboard: false,
-            details: false,
-            wifi: false,
-            bluetooth:false,
-            keyboard_page: KeyboardPage::Letters,
-            keys: Default::default(),
-        }
-    }
-}
 impl Panels {
     pub fn command(&mut self, panel: &str, intent: &str) -> bool {
-        if panel == "control" && intent == "toggle" && (self.wifi || self.bluetooth) {
-            self.bluetooth = false;
-            self.wifi = false;
-            self.control = true;
-            self.details = false;
-            return true;
-        }
         if panel == "pair-guide" && intent == "hide" {
             self.pair_guide_dismissed = true;
             return true;
         }
-        let value = match panel {
-            "control" => &mut self.control,
-            "xr" => &mut self.xr,
-            "keyboard" => &mut self.keyboard,
-            "notifications" => &mut self.notifications,
-            "clipboard" => &mut self.clipboard,
-            "details" => &mut self.details,
-            "wifi" => &mut self.wifi,
-            "bluetooth" => &mut self.bluetooth,
-            _ => return false,
-        };
-        *value = match intent {
-            "show" => true,
-            "hide" => false,
-            "toggle" => !*value,
-            _ => return false,
-        };
-        if panel=="bluetooth" && self.bluetooth {self.wifi=false;}
-        if panel=="wifi" && self.wifi {self.bluetooth=false;}
-        if panel == "xr" && self.xr {
-            self.control = true;
-            self.details = false;
-            self.bluetooth = false;
-            self.wifi = false;
+        if panel == "keyboard" {
+            self.keyboard = match intent {
+                "show" => true,
+                "hide" => false,
+                "toggle" => !self.keyboard,
+                _ => return false,
+            };
+            return true;
         }
-        if panel == "control" && self.control {
-            self.xr = false;
-            self.details = false;
-            self.bluetooth = false;
-            self.wifi = false;
+        let target = match panel {
+            "control" => Page::Home,
+            "xr" => Page::Xr,
+            "details" => Page::Details,
+            "wifi" => Page::Wifi,
+            "bluetooth" => Page::Bluetooth,
+            "notifications" => Page::Notifications,
+            "clipboard" => Page::Clipboard,
+            _ => return false,
+        };
+        self.page = match intent {
+            "hide" if target == Page::Home || target == self.page => Page::Hidden,
+            "hide" => return true,
+            "toggle" if target == self.page => {
+                if target == Page::Home {
+                    Page::Hidden
+                } else {
+                    Page::Home
+                }
+            }
+            "show" | "toggle" => target,
+            _ => return false,
+        };
+        if self.page == Page::Wifi {
+            self.keyboard = false;
         }
         true
+    }
+
+    pub fn route(&self, wifi: &crate::wifi::Wifi, bt: &Value) -> xr_component_ipc::PanelRoute {
+        let path: &[&str] = match self.page {
+            Page::Wifi if wifi.selected.is_some() => &["wifi", "detail"],
+            Page::Wifi => &["wifi"],
+            Page::Xr => &["xr"],
+            Page::Details => &["details"],
+            Page::Bluetooth => &["bluetooth"],
+            Page::Notifications => &["notifications"],
+            Page::Clipboard => &["clipboard"],
+            Page::Hidden | Page::Home => &[],
+        };
+        let modal = self.page == Page::Wifi && wifi.confirming
+            || self.page == Page::Bluetooth && xr_spatial_kit::bluetooth::modal(bt);
+        xr_component_ipc::PanelRoute::new(xr_component_ipc::PanelLayer::Quick, path, modal)
     }
 }
 fn available(state: &Value, key: &str) -> bool {
@@ -140,37 +143,6 @@ fn button(
             .parent(parent)
             .enabled(enabled),
     );
-}
-pub(crate) fn spatial(
-    s: &mut Scene,
-    id: &str,
-    logical: [f32; 2],
-    size: [f32; 2],
-    position: [f32; 3],
-    window_controls: Option<&str>,
-) -> String {
-    // Legacy design offsets become explicit horizon angles at the component boundary.
-    let delta = [position[0], position[1] - 1.6, position[2]];
-    let horizontal = delta[0].hypot(delta[2]);
-    let pitch = delta[1].atan2(horizontal).to_degrees().clamp(-25., 10.);
-    let yaw = (-delta[0]).atan2(-delta[2]).to_degrees().clamp(-35., 35.);
-    let distance = horizontal.hypot(delta[1]).clamp(0.6, 4.);
-    let mut group = Widget::horizon_panel(id, logical, size, yaw, pitch, distance);
-    group.style_id = "panel.background".into();
-    if let Some(panel) = window_controls {
-        group.action_id = format!("{}{panel}", xr_protocols::PANEL_WINDOW_CONTROLS);
-    }
-    s.push(group);
-    let background = format!("{id}-background");
-    s.push(
-        Widget::card(
-            &background,
-            [0., 0., logical[0], logical[1]],
-            "panel.background",
-        )
-        .parent(id),
-    );
-    background
 }
 fn network_label(state: &Value) -> String {
     if !available(state, "network") {
@@ -235,11 +207,14 @@ pub fn build(
                 "pair-guide",
                 [570., 154.],
                 [0.68, 0.184],
-                if panels.control { 20. } else { 0. },
+                if panels.page != Page::Hidden { 20. } else { 0. },
                 4.,
                 controls::DISTANCE_M,
             )
-            .with_action(format!("{}pair-guide", xr_protocols::PANEL_WINDOW_CONTROLS)),
+            .managed(
+                "pair-guide",
+                xr_component_ipc::PanelRoute::new(xr_component_ipc::PanelLayer::Notice, &[], false),
+            ),
         );
         s.push(
             Widget::card("pair-guide-glass", [0., 0., 570., 154.], "panel.glass")
@@ -280,43 +255,65 @@ pub fn build(
             );
         }
     }
-    if panels.control && !panels.wifi && !panels.bluetooth {
-        let (logical, physical) = if panels.xr || panels.details {
-            ([600., 700.], [0.60, 0.70])
-        } else {
-            ([680., 620.], [0.72, 0.66])
+    if panels.page != Page::Hidden {
+        let bt = &panels.bluetooth_state;
+        controls::panel(
+            &mut s,
+            Widget::horizon_panel("control-space", [760., 700.], [0.76, 0.70], -10., 10., 1.72),
+            "control",
+            "panel",
+            panels.route(wifi, bt),
+        );
+        let first = s.widgets.len();
+        let width = match panels.page {
+            Page::Home => {
+                control(&mut s, state, volume_preview);
+                680.
+            }
+            Page::Xr => {
+                xr_controls(&mut s, state);
+                600.
+            }
+            Page::Details => {
+                details(&mut s, state, active_workspace, last_result);
+                600.
+            }
+            Page::Wifi => {
+                crate::wifi::build(&mut s, state, wifi);
+                760.
+            }
+            Page::Bluetooth => {
+                controls::back(
+                    &mut s,
+                    "panel",
+                    "bluetooth-back",
+                    "navigate-back",
+                    [24., 14.],
+                );
+                xr_spatial_kit::bluetooth::cards(&mut s, "panel", [18., 92., 724., 474.], bt);
+                760.
+            }
+            Page::Notifications => {
+                notifications(&mut s, state, notices, panels.notice_page);
+                704.
+            }
+            Page::Clipboard => {
+                clipboard_panel(&mut s, clipboard);
+                704.
+            }
+            Page::Hidden => unreachable!(),
         };
-        s.push(
-            Widget::horizon_panel(
-                "control-space",
-                logical,
-                physical,
-                if panels.xr || panels.details {
-                    -33.
+        for widget in &mut s.widgets[first..] {
+            if widget.parent_id == "panel" {
+                if widget.id.ends_with("-back") {
+                    widget.rect[0] = 24.;
                 } else {
-                    -10.
-                },
-                0.,
-                controls::DISTANCE_M,
-            )
-            .with_action(format!("{}control", xr_protocols::PANEL_WINDOW_CONTROLS)),
-        );
-        s.push(
-            Widget::card("panel", [0., 0., logical[0], logical[1]], "panel.glass")
-                .parent("control-space"),
-        );
-        if panels.xr {
-            xr_controls(&mut s, state);
-        } else if panels.details {
-            details(&mut s, state, active_workspace, last_result);
-        } else {
-            control(&mut s, state, volume_preview);
+                    widget.rect[0] += (760. - width) * 0.5;
+                }
+            }
         }
     }
-    if panels.wifi {
-        crate::wifi::build(&mut s, state, wifi);
-    }
-    if panels.wifi && wifi.editing {
+    if panels.page == Page::Wifi && wifi.editing {
         let secure = Panels {
             keys: wifi.keys.clone(),
             ..panels.clone()
@@ -348,14 +345,8 @@ pub fn build(
             };
             key.action_id = format!("secure:{action}");
         }
-    } else if panels.keyboard && !panels.wifi {
+    } else if panels.keyboard && panels.page != Page::Wifi {
         keyboard(&mut s, state, panels);
-    }
-    if panels.notifications {
-        notifications(&mut s, state, notices, panels.notice_page);
-    }
-    if panels.clipboard {
-        clipboard_panel(&mut s, clipboard);
     }
     s
 }
@@ -575,6 +566,12 @@ fn control(s: &mut Scene, state: &Value, volume_preview: Option<f32>) {
     .into_iter()
     .enumerate()
     {
+        if index != 0 && !hands[index - 1].is_object() {
+            continue;
+        }
+        if index == 0 && !available(state, "battery") {
+            continue;
+        }
         let (x, width) = [(171., 110.), (291., 75.), (376., 75.)][index];
         let id = format!("power-{name}");
         s.push(
@@ -632,6 +629,7 @@ fn control(s: &mut Scene, state: &Value, volume_preview: Option<f32>) {
         Some("auto") => format!("自动 · {active_source}"),
         Some("hands") => format!("手势 · {active_source}"),
         Some("controllers") => format!("手柄 · {active_source}"),
+        _ if state["host_keyboard_pointer"] == true => "鼠标与键盘".into(),
         _ => "未连接".into(),
     };
     let passthrough = prefs["passthrough_enabled"]
@@ -673,7 +671,11 @@ fn control(s: &mut Scene, state: &Value, volume_preview: Option<f32>) {
         ),
         (
             "input-mode",
-            "xr-controllers-symbolic",
+            if state["host_keyboard_pointer"] == true {
+                "input-keyboard"
+            } else {
+                "xr-controllers-symbolic"
+            },
             "输入模式",
             mode.as_str(),
             "ui:xr",
@@ -855,22 +857,14 @@ fn control(s: &mut Scene, state: &Value, volume_preview: Option<f32>) {
     }
 }
 fn xr_controls(s: &mut Scene, state: &Value) {
+    controls::back(s, "panel", "xr-back", "navigate-back", [24., 14.]);
     text(
         s,
         "panel",
         "xr-title",
-        [28., 22., 430., 38.],
+        [105., 20., 420., 52.],
         "交互与透视",
         false,
-    );
-    button(
-        s,
-        "panel",
-        "xr-back",
-        [464., 14., 108., 54.],
-        "返回",
-        "ui:xr",
-        true,
     );
     let ready = available(state, "xr");
     let xr = &state["xr"]["state"];
@@ -998,22 +992,14 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
     s.push(Widget::card("workspace-card", [14., 80., 572., 114.], "tile.surface").parent("panel"));
     s.push(Widget::card("ime-card", [14., 201., 572., 116.], "tile.surface").parent("panel"));
     s.push(Widget::card("device-card", [14., 325., 572., 135.], "tile.surface").parent("panel"));
+    controls::back(s, "panel", "details-back", "navigate-back", [24., 14.]);
     text(
         s,
         "panel",
         "details-title",
-        [28., 22., 420., 38.],
+        [105., 20., 420., 52.],
         "系统详情",
         false,
-    );
-    button(
-        s,
-        "panel",
-        "details-back",
-        [452., 20., 120., 54.],
-        "返回",
-        "ui:details",
-        true,
     );
     text(
         s,
@@ -1185,13 +1171,20 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
     }
 }
 fn keyboard(s: &mut Scene, state: &Value, panels: &Panels) {
-    let p = spatial(
+    let p = "keyboard-panel-background";
+    controls::panel(
         s,
-        "keyboard-panel",
-        [1240., 408.],
-        [1.20, 0.395],
-        [0., 1.27, -1.62],
-        Some("keyboard"),
+        Widget::horizon_panel(
+            "keyboard-panel",
+            [1240., 408.],
+            [1.20, 0.395],
+            0.,
+            -11.5,
+            1.65,
+        ),
+        "keyboard",
+        p,
+        xr_component_ipc::PanelRoute::new(xr_component_ipc::PanelLayer::Keyboard, &[], false),
     );
     let mut cap = |id: &str, x, y, width, label: &str, action: &str, lit| {
         let style = if lit {
@@ -1199,7 +1192,7 @@ fn keyboard(s: &mut Scene, state: &Value, panels: &Panels) {
         } else {
             "keyboard.key"
         };
-        s.push(Widget::button(id, [x, y, width, 54.], label, action, style).parent(&p));
+        s.push(Widget::button(id, [x, y, width, 54.], label, action, style).parent(p));
     };
     let page = panels.keyboard_page;
     let keys = &panels.keys;
@@ -1408,7 +1401,7 @@ fn keyboard(s: &mut Scene, state: &Value, panels: &Panels) {
             target,
             "keyboard.key",
         )
-        .parent(&p)
+        .parent(p)
         .enabled(
             available(state, "ime")
                 && (pinyin || state["ime"]["state"]["pinyin_available"] == true),
@@ -1416,19 +1409,13 @@ fn keyboard(s: &mut Scene, state: &Value, panels: &Panels) {
     );
 }
 fn notifications(s: &mut Scene, state: &Value, notices: &[Notice], page: usize) {
-    let p = spatial(
-        s,
-        "notifications-panel",
-        [704., 498.],
-        [0.77, 0.545],
-        [0., 1.69, -1.78],
-        Some("notifications"),
-    );
+    let p = "panel";
+    controls::back(s, p, "notification-back", "navigate-back", [24., 14.]);
     text(
         s,
         &p,
         "notification-title",
-        [28., 18., 390., 44.],
+        [98., 18., 390., 52.],
         "通知中心",
         false,
     );
@@ -1449,7 +1436,7 @@ fn notifications(s: &mut Scene, state: &Value, notices: &[Notice], page: usize) 
                 [24., 86. + i as f32 * 108., 656., 96.],
                 "tile.surface",
             )
-            .parent(&p),
+            .parent(p),
         );
         let has_action = n.actions.len() >= 2;
         text(
@@ -1534,24 +1521,18 @@ fn notifications(s: &mut Scene, state: &Value, notices: &[Notice], page: usize) 
     }
 }
 fn clipboard_panel(s: &mut Scene, clipboard: Option<&str>) {
-    let p = spatial(
-        s,
-        "clipboard-panel",
-        [704., 354.],
-        [0.77, 0.387],
-        [-1.18, 1.6, -1.74],
-        Some("clipboard"),
-    );
+    let p = "panel";
+    controls::back(s, p, "clipboard-back", "navigate-back", [24., 14.]);
     text(
         s,
         &p,
         "clipboard-title",
-        [28., 18., 630., 44.],
+        [98., 18., 565., 52.],
         "剪贴板",
         false,
     );
     let card = "clipboard-preview";
-    s.push(Widget::card(card, [24., 80., 656., 148.], "tile.surface").parent(&p));
+    s.push(Widget::card(card, [24., 80., 656., 148.], "tile.surface").parent(p));
     if let Some(value) = clipboard.filter(|text| !text.is_empty()) {
         let chars: Vec<_> = value.chars().take(75).collect();
         for (i, line) in chars.chunks(25).enumerate() {

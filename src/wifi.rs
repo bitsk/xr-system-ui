@@ -10,6 +10,7 @@ pub struct Wifi {
     pub password: String,
     pub revealed: bool,
     pub editing: bool,
+    pub confirming: bool,
     pub keys: crate::keyboard::Modifiers,
     cursor: usize,
     select_all: bool,
@@ -29,6 +30,7 @@ impl Wifi {
     pub fn back(&mut self) {
         self.clear_secret();
         self.selected = None;
+        self.confirming = false;
         self.message.clear();
     }
     pub fn append(&mut self, value: &str) {
@@ -179,41 +181,27 @@ fn short(value: &str, max: usize) -> String {
         value.into()
     }
 }
-fn group(s: &mut Scene, id: &str, logical: [f32; 2], size: [f32; 2], offset: [f32; 3]) -> String {
-    crate::scene::spatial(s, id, logical, size, offset, Some("wifi"))
-}
 pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
-    if wifi.editing
-        && wifi.busy.is_none()
-        && wifi
-            .selected
-            .as_ref()
-            .is_some_and(AccessPoint::needs_password)
+    let p = "panel";
+    xr_spatial_kit::controls::back(s, p, "wifi-back", "navigate-back", [24., 14.]);
+    if wifi.confirming
+        && let Some(ap) = &wifi.selected
     {
-        password_editor(s, wifi);
+        xr_spatial_kit::controls::confirmation(
+            s,
+            p,
+            [40., 172., 680., 240.],
+            &format!("忘记“{}”？", short(&ap.ssid, 16)),
+            "将移除保存的网络信息，重新连接可能需要密码。",
+            ("wifi:back", "取消"),
+            ("wifi:confirm", "忘记网络"),
+        );
         return;
     }
-    let p = group(
-        s,
-        "wifi-panel",
-        [760., 602.],
-        [0.88, 0.697],
-        [0., 1.63, -1.65],
-    );
     let idle = wifi.busy.is_none();
-    button(
-        s,
-        &p,
-        "wifi-back",
-        [24., 16., 112., 60.],
-        "返回",
-        "wifi:back",
-        true,
-        false,
-    );
     label(
         s,
-        &p,
+        p,
         "wifi-title",
         [156., 24., 300., 42.],
         if wifi.selected.is_some() {
@@ -234,7 +222,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         });
         label(
             s,
-            &p,
+            p,
             "wifi-ssid",
             [28., 98., 584., 42.],
             &short(&ap.ssid, 25),
@@ -242,7 +230,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         );
         label(
             s,
-            &p,
+            p,
             "wifi-security",
             [28., 146., 584., 32.],
             &format!("{} · 信号 {}%", ap.security, ap.strength),
@@ -251,7 +239,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         if let Some(current) = current {
             label(
                 s,
-                &p,
+                p,
                 "wifi-connected",
                 [28., 206., 584., 36.],
                 connected_label(current),
@@ -259,7 +247,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
             );
             label(
                 s,
-                &p,
+                p,
                 "wifi-connected-hint",
                 [28., 264., 584., 36.],
                 "可在此断开当前无线网络连接",
@@ -267,7 +255,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
             );
             button(
                 s,
-                &p,
+                p,
                 "wifi-disconnect",
                 [28., 492., 704., 60.],
                 "断开连接",
@@ -278,7 +266,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         } else if !ap.supported() {
             label(
                 s,
-                &p,
+                p,
                 "wifi-unsupported",
                 [28., 224., 584., 36.],
                 "此网络需要额外认证",
@@ -286,7 +274,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
             );
             label(
                 s,
-                &p,
+                p,
                 "wifi-unsupported-hint",
                 [28., 274., 584., 36.],
                 "请先在系统网络设置中配置",
@@ -297,7 +285,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
             if personal {
                 label(
                     s,
-                    &p,
+                    p,
                     "wifi-password-label",
                     [28., 202., 584., 32.],
                     "网络密码",
@@ -319,7 +307,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
                 };
                 button(
                     s,
-                    &p,
+                    p,
                     "wifi-password",
                     [28., 246., 448., 64.],
                     &display,
@@ -329,7 +317,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
                 );
                 button(
                     s,
-                    &p,
+                    p,
                     "wifi-reveal",
                     [492., 246., 120., 64.],
                     if wifi.revealed { "隐藏" } else { "显示" },
@@ -339,7 +327,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
                 );
                 label(
                     s,
-                    &p,
+                    p,
                     "wifi-password-hint",
                     [28., 324., 584., 32.],
                     if ap.saved.is_some() {
@@ -353,7 +341,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
                 );
                 button(
                     s,
-                    &p,
+                    p,
                     "wifi-keyboard",
                     [28., 374., 460., 60.],
                     if wifi.editing {
@@ -361,14 +349,18 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
                     } else {
                         "打开空间键盘"
                     },
-                    "wifi:edit",
+                    if wifi.editing {
+                        "wifi:done"
+                    } else {
+                        "wifi:edit"
+                    },
                     idle,
                     false,
                 );
             } else {
                 label(
                     s,
-                    &p,
+                    p,
                     "wifi-open-hint",
                     [28., 224., 584., 36.],
                     if ap.key_mgmt == "" {
@@ -383,7 +375,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
                 if ap.key_mgmt == "" {
                     label(
                         s,
-                        &p,
+                        p,
                         "wifi-open-note",
                         [28., 276., 584., 36.],
                         "连接前请确认这是你信任的网络",
@@ -393,7 +385,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
             }
             button(
                 s,
-                &p,
+                p,
                 "wifi-cancel",
                 [28., 492., 340., 60.],
                 "取消",
@@ -403,7 +395,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
             );
             button(
                 s,
-                &p,
+                p,
                 "wifi-connect",
                 [392., 492., 340., 60.],
                 if wifi.busy == Some("connect") {
@@ -419,7 +411,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         if ap.saved.is_some() {
             button(
                 s,
-                &p,
+                p,
                 "wifi-forget",
                 [512., 370., 216., 60.],
                 "忘记网络",
@@ -431,7 +423,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         if !wifi.message.is_empty() {
             label(
                 s,
-                &p,
+                p,
                 "wifi-message",
                 [28., 446., 584., 36.],
                 &short(&wifi.message, 27),
@@ -446,7 +438,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         let hardware = n["wireless_hardware_enabled"] == true;
         label(
             s,
-            &p,
+            p,
             "wifi-radio-label",
             [28., 98., 390., 36.],
             "无线网络",
@@ -454,7 +446,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         );
         button(
             s,
-            &p,
+            p,
             "wifi-radio",
             [584., 86., 148., 60.],
             if enabled { "已开启" } else { "已关闭" },
@@ -464,7 +456,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         );
         label(
             s,
-            &p,
+            p,
             "wifi-list-title",
             [28., 148., 390., 32.],
             "附近的网络",
@@ -472,7 +464,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         );
         button(
             s,
-            &p,
+            p,
             "wifi-refresh",
             [584., 154., 148., 60.],
             if wifi.busy == Some("scan") {
@@ -513,7 +505,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
                 // One large captured target contains both live text lines.
                 button(
                     s,
-                    &p,
+                    p,
                     &id,
                     [28., y, 704., 72.],
                     "",
@@ -590,7 +582,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         }
         label(
             s,
-            &p,
+            p,
             "wifi-page",
             [28., 504., 265., 36.],
             &format!("{} 个网络 · {}/{}", aps.len(), page + 1, pages),
@@ -598,7 +590,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         );
         button(
             s,
-            &p,
+            p,
             "wifi-prev",
             [432., 496., 142., 60.],
             "上一页",
@@ -608,7 +600,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         );
         button(
             s,
-            &p,
+            p,
             "wifi-next",
             [590., 496., 142., 60.],
             "下一页",
@@ -619,7 +611,7 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         if !wifi.message.is_empty() {
             label(
                 s,
-                &p,
+                p,
                 "wifi-message",
                 [28., 464., 704., 32.],
                 &short(&wifi.message, 27),
@@ -628,117 +620,6 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         }
     }
 }
-fn password_editor(s: &mut Scene, wifi: &Wifi) {
-    let ap = wifi.selected.as_ref().unwrap();
-    // Three non-overlapping angular bands: compact form above the keyboard,
-    // with the persistent taskbar below it. A new group freezes the new pose.
-    let p = group(
-        s,
-        "wifi-password-panel",
-        [640., 240.],
-        [0.78, 0.2925],
-        [0., 1.8084, -1.1818],
-    );
-    button(
-        s,
-        &p,
-        "wifi-back",
-        [24., 12., 96., 52.],
-        "返回",
-        "wifi:back",
-        true,
-        false,
-    );
-    label(
-        s,
-        &p,
-        "wifi-title",
-        [140., 16., 300., 36.],
-        "连接网络",
-        false,
-    );
-    button(
-        s,
-        &p,
-        "wifi-editor-done",
-        [504., 12., 112., 52.],
-        "完成",
-        "wifi:done",
-        true,
-        false,
-    );
-    label(
-        s,
-        &p,
-        "wifi-ssid",
-        [28., 72., 400., 30.],
-        &short(&ap.ssid, 16),
-        false,
-    );
-    label(
-        s,
-        &p,
-        "wifi-security",
-        [436., 74., 176., 28.],
-        &ap.security,
-        true,
-    );
-    let display = if wifi.password.is_empty() {
-        "点此输入密码".into()
-    } else if wifi.revealed {
-        wifi.password
-            .chars()
-            .rev()
-            .take(24)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect()
-    } else {
-        "•".repeat(wifi.password.chars().count().min(24))
-    };
-    button(
-        s,
-        &p,
-        "wifi-password",
-        [28., 112., 448., 52.],
-        &display,
-        "wifi:edit",
-        true,
-        false,
-    );
-    button(
-        s,
-        &p,
-        "wifi-reveal",
-        [492., 112., 120., 52.],
-        if wifi.revealed { "隐藏" } else { "显示" },
-        "wifi:reveal",
-        true,
-        false,
-    );
-    button(
-        s,
-        &p,
-        "wifi-cancel",
-        [28., 180., 280., 48.],
-        "取消",
-        "wifi:back",
-        true,
-        false,
-    );
-    button(
-        s,
-        &p,
-        "wifi-connect",
-        [332., 180., 280., 48.],
-        "连接",
-        "wifi:connect",
-        valid_password(ap, &wifi.password),
-        true,
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -751,8 +632,7 @@ mod tests {
         wifi.selected = Some(serde_json::from_value(json!({"id":"network","path":"/ap","device":"/device","interface":"wlan0","ssid":"test","ssid_bytes":[116],"strength":70,"security":"WPA2","key_mgmt":"wpa-psk","connected":false,"connectivity":"none","saved":null})).unwrap());
         wifi.editing = true;
         let panels = Panels {
-            control: false,
-            wifi: true,
+            page: crate::scene::Page::Wifi,
             ..Default::default()
         };
         let render = |wifi: &Wifi| build(&Value::Null, &[], None, None, "", &panels, wifi, None);
@@ -784,7 +664,16 @@ mod tests {
         press(&mut wifi, "secure-keyboard-all");
         wifi.edit_key("shortcut:paste", Some("新密码"));
         assert_eq!(wifi.password, "新密码");
+        wifi.edit_key("key:1", None);
+        assert!(!wifi.editing && !wifi.revealed);
+        assert_eq!(wifi.password, "新密码");
+        wifi.confirming = true;
+        let scene = render(&wifi);
+        assert!(scene.widgets.iter().any(|w| w.action_id == "wifi:confirm"));
+        assert!(!scene.widgets.iter().any(|w| w.action_id == "wifi:forget"));
+        assert!(panels.route(&wifi, &Value::Null).modal);
         wifi.back();
+        assert!(!panels.route(&wifi, &Value::Null).modal);
         assert!(wifi.password.is_empty() && !wifi.revealed && !wifi.editing);
     }
 }

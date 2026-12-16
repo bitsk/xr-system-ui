@@ -8,6 +8,7 @@ mod scene;
 mod wifi;
 use anyhow::{Context, Result, bail, ensure};
 use notifications::NotificationServer;
+use scene::Page;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -472,15 +473,25 @@ async fn scene_loop(
     let mut last_system = Value::Null;
     let mut requests_by_id = BTreeMap::<String, String>::new();
     let mut panels = scene::Panels {
-        control: !o.start_collapsed,
+        page: if o.start_collapsed {
+            Page::Hidden
+        } else {
+            Page::Home
+        },
         ..Default::default()
     };
     let mut wifi = wifi::Wifi::default();
-    let mut bluetooth=xr_spatial_kit::bluetooth::BluetoothPanel::new("quick", adapters::bluetooth_request);
+    let mut bluetooth =
+        xr_spatial_kit::bluetooth::BluetoothPanel::new("quick", adapters::bluetooth_request);
     while !quit.load(Ordering::Relaxed)
         && (o.seconds == 0 || start.elapsed() < Duration::from_secs(o.seconds))
     {
-        if bluetooth.update(panels.bluetooth)? {rebuild_pending=true;}
+        if bluetooth.update(panels.page == Page::Bluetooth)?
+            || (panels.page != Page::Bluetooth && !panels.bluetooth_state.is_null())
+        {
+            panels.bluetooth_state = bluetooth.state.clone();
+            rebuild_pending = true;
+        }
         if let Some(server) = server {
             server.expire().await?;
         }
@@ -563,7 +574,7 @@ async fn scene_loop(
             }
         }
         if scene_dirty {
-            if !panels.wifi && wifi.selected.is_some() {
+            if panels.page != Page::Wifi && wifi.selected.is_some() {
                 wifi.back();
             }
             if let Some(selected) = &wifi.selected {
@@ -576,6 +587,7 @@ async fn scene_loop(
                 }
             }
             let mut system = state.clone();
+            system["host_keyboard_pointer"] = json!(client.welcome["host_keyboard_pointer"] == true);
             system["aether"] = json!({
                 "active": active_theme.as_ref().map(AetherTheme::id),
                 "selection_geometry": client.welcome["aether_selection_geometry"] == true,
@@ -586,8 +598,13 @@ async fn scene_loop(
             system["workspace"] =
                 json!({"available":active_workspace.is_some(),"active_workspace":active_workspace});
             system["taskbar"] = json!({"available":true,"mode":taskbar_mode});
-            system["panels"] = json!({"control":panels.control,"keyboard":panels.keyboard,"notifications":panels.notifications,"clipboard":panels.clipboard,"details":panels.details,"wifi":panels.wifi,"bluetooth":panels.bluetooth,"keyboard_page":match panels.keyboard_page {scene::KeyboardPage::Letters => "letters",scene::KeyboardPage::Symbols => "symbols",scene::KeyboardPage::Chinese => "chinese"}});
-            system["wifi_ui"] = json!({"busy":wifi.busy,"selected":wifi.selected.as_ref().map(|ap|&ap.id),"editing":wifi.editing,"message":wifi.message});
+            system["panels"] = json!({
+                "control":panels.page == Page::Home, "keyboard":panels.keyboard || wifi.editing,
+                "notifications":panels.page == Page::Notifications, "clipboard":panels.page == Page::Clipboard,
+                "details":panels.page == Page::Details, "wifi":panels.page == Page::Wifi,
+                "bluetooth":panels.page == Page::Bluetooth, "xr":panels.page == Page::Xr,
+                "keyboard_page":match panels.keyboard_page {scene::KeyboardPage::Letters => "letters",scene::KeyboardPage::Symbols => "symbols",scene::KeyboardPage::Chinese => "chinese"}});
+            system["wifi_ui"] = json!({"busy":wifi.busy,"selected":wifi.selected.as_ref().map(|ap|&ap.id),"editing":wifi.editing,"message":wifi.message,"confirming":wifi.confirming});
             if system != last_system {
                 client.send("SystemState", system.clone(), &[])?;
                 write_state(&o.state_file, &system)?;
@@ -597,7 +614,7 @@ async fn scene_loop(
             scene_dirty = false;
         }
         if rebuild_pending && !pending {
-            let mut built = scene::build(
+            let built = scene::build(
                 &last_system,
                 &notices,
                 active_workspace,
@@ -611,11 +628,6 @@ async fn scene_loop(
                     .and_then(|_| widgets.get("volume"))
                     .map(|widget| widget.value.round()),
             );
-            if panels.bluetooth {
-                let parent=scene::spatial(&mut built,"bluetooth-panel",[760.,510.],[0.88,0.591],[0.,1.63,-1.65],Some("bluetooth"));
-                xr_spatial_kit::bluetooth::cards(&mut built,&parent,[18.,18.,724.,474.],&bluetooth.state);
-            }
-
             let (model, fresh) = built.delta(&accepted);
             if !model.is_empty() {
                 widgets = built
@@ -639,7 +651,9 @@ async fn scene_loop(
             }
             rebuild_pending = false;
         }
-        if !(panels.keyboard && !panels.wifi || panels.wifi && wifi.editing) {
+        if !(panels.keyboard && panels.page != Page::Wifi
+            || panels.page == Page::Wifi && wifi.editing)
+        {
             repeat = None;
             panels.keys.clear_latches();
         }
@@ -777,14 +791,21 @@ async fn scene_loop(
                     let intent = payload["intent"]
                         .as_str()
                         .context("component command missing intent")?;
-                    if panels.command(panel, intent) {
+                    if panel == "control" && !panels.route(&wifi, &bluetooth.state).accepts(payload)
+                    {
+                        continue;
+                    }
+                    if panel == "control" && intent == "back" {
+                        go_back(&mut panels, &mut wifi, &mut bluetooth)?;
+                        scene_dirty = true;
+                    } else if panels.command(panel, intent) {
                         if panel == "keyboard" && wifi.editing && intent == "hide" {
                             wifi.edit_key("key:28", None);
                         }
-                        if !panels.wifi {
+                        if panels.page != Page::Wifi {
                             wifi.back();
                         }
-                        if panel == "wifi" && panels.wifi {
+                        if panel == "wifi" && panels.page == Page::Wifi {
                             wifi_action("open", &mut wifi, &mut panels, &state, &requests)?;
                         }
                         println!("XR_SYSTEM_PANEL_COMMAND={payload}");
@@ -799,6 +820,9 @@ async fn scene_loop(
                         if action == "modifier:caps" {
                             panels.keys.caps = !panels.keys.caps;
                         } else {
+                            if action.starts_with("launch:") && panels.page == Page::Home {
+                                panels.page = Page::Hidden;
+                            }
                             last_result = format!("已路由：{action}");
                         }
                         scene_dirty = true;
@@ -884,7 +908,14 @@ async fn scene_loop(
                         continue;
                     };
                     let action = action.as_str();
-                    if let Some(op)=action.strip_prefix("bt:") {bluetooth.action(op)?;} else if let Some(key) = action.strip_prefix("secure:") {
+                    if action == "navigate-back" || action == "wifi:back" {
+                        go_back(&mut panels, &mut wifi, &mut bluetooth)?;
+                        scene_dirty = true;
+                    } else if let Some(op) = action.strip_prefix("bt:") {
+                        bluetooth.action(op)?;
+                        panels.bluetooth_state = bluetooth.state.clone();
+                        scene_dirty = true;
+                    } else if let Some(key) = action.strip_prefix("secure:") {
                         wifi.edit_key(key, clipboard.as_deref());
                         scene_dirty = true;
                     } else if let Some(intent) = action.strip_prefix("wifi:") {
@@ -892,7 +923,7 @@ async fn scene_loop(
                         scene_dirty = true;
                     } else if let Some(panel) = action.strip_prefix("ui:") {
                         if panels.command(panel, "toggle") {
-                            if !panels.wifi {
+                            if panels.page != Page::Wifi {
                                 wifi.back();
                             }
                             scene_dirty = true;
@@ -1004,6 +1035,9 @@ async fn scene_loop(
                     } else if let Some(text) = action.strip_prefix("type:") {
                         client.send("TextCommit", json!({"text":text}), &[])?;
                         scene_dirty |= panels.keys.clear_latches();
+                    } else if action == "key:1" {
+                        panels.keyboard = false;
+                        scene_dirty = true;
                     } else if let Some(code) = action.strip_prefix("key:") {
                         let keys = code
                             .split('+')
@@ -1043,6 +1077,25 @@ async fn scene_loop(
     Ok(())
 }
 
+fn go_back(
+    panels: &mut scene::Panels,
+    wifi: &mut wifi::Wifi,
+    bluetooth: &mut xr_spatial_kit::bluetooth::BluetoothPanel,
+) -> Result<()> {
+    match panels.page {
+        Page::Wifi if wifi.editing => wifi.edit_key("key:1", None),
+        Page::Wifi if wifi.confirming => wifi.confirming = false,
+        Page::Wifi if wifi.selected.is_some() => wifi.back(),
+        Page::Bluetooth if xr_spatial_kit::bluetooth::modal(&bluetooth.state) => {
+            bluetooth.cancel_prompt()?;
+            panels.bluetooth_state = bluetooth.state.clone();
+        }
+        Page::Home | Page::Hidden => panels.page = Page::Hidden,
+        _ => panels.page = Page::Home,
+    }
+    Ok(())
+}
+
 fn wifi_action(
     intent: &str,
     wifi: &mut wifi::Wifi,
@@ -1052,7 +1105,7 @@ fn wifi_action(
 ) -> Result<()> {
     match intent {
         "open" => {
-            panels.wifi = true;
+            panels.command("wifi", "show");
             if wifi.busy.is_none()
                 && state["network"]["state"]["wireless_enabled"] == true
                 && state["network"]["state"]["wifi_usable"] == true
@@ -1060,15 +1113,6 @@ fn wifi_action(
                 requests.wifi(network::Request::Scan)?;
                 wifi.busy = Some("scan");
                 wifi.message = "正在扫描附近网络…".into();
-            }
-        }
-        "back" => {
-            if wifi.selected.is_some() {
-                wifi.back();
-            } else {
-                panels.wifi = false;
-                panels.control = true;
-                wifi.clear_secret();
             }
         }
         _ if wifi.busy.is_some() => {}
@@ -1105,7 +1149,12 @@ fn wifi_action(
             wifi.busy = Some("radio");
             wifi.message = "正在更新无线开关…".into();
         }
-        "forget" => {
+        "forget" if wifi.selected.as_ref().is_some_and(|ap| ap.saved.is_some()) => {
+            wifi.edit_key("key:1", None);
+            wifi.confirming = true;
+        }
+        "confirm" if wifi.confirming => {
+            wifi.confirming = false;
             if let Some(ap) = wifi.selected.clone().filter(|ap| ap.saved.is_some()) {
                 requests.wifi(network::Request::Forget(ap))?;
                 wifi.busy = Some("forget");

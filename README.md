@@ -83,10 +83,13 @@ the existing system worker reads these attributes.
 See the [Linux power_supply class](https://www.kernel.org/doc/html/latest/power/power_supply_class.html)
 for the units and optional-attribute contract.
 
-Shell `ComponentCommand` supports `control`, `xr`, `details`, `keyboard`, `wifi`, `clipboard`, and `notifications`
-with `toggle`, `show`, and `hide`. The control centre's application button sends
-`ComponentIntent` for Dock's launcher. Its own tool buttons open the independent
-panels; copy/paste shortcuts send actual evdev Ctrl+C/V into the acknowledged
+The control center owns one stable `control-space` Quick panel. `control`, `xr`,
+`details`, `wifi`, `bluetooth`, `clipboard` and `notifications` select pages with
+`toggle`, `show` and `hide`. Only the keyboard has a separate input surface.
+Back closes the keyboard, cancels an in-page confirmation, returns to the list
+or home page, then hides the root. Changing the page invalidates stale input.
+The application button opens Dock's launcher, replacing the quick panel.
+Copy and paste shortcuts send evdev Ctrl+C/V into the acknowledged
 application focus. Explicit Unicode commits remain separate from IME preedit.
 These visual changes retain every M2–M4 functionality and acceptance gate;
 builds remain distinct from final rendered/input/OS acceptance.

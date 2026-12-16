@@ -156,3 +156,28 @@ with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
     else:
         raise RuntimeError("real panel content did not update")
     print("content update", content)
+
+    def control(sample):
+        roots = [row for row in sample["managed"] if row[0].endswith(":control-space")]
+        assert len(roots) <= 1, roots
+        return roots[0] if roots else None
+
+    def wait_for(predicate):
+        for _ in range(100):
+            sample = state()
+            if predicate(sample):
+                return sample
+            time.sleep(0.025)
+        raise RuntimeError(("navigation did not settle", sample))
+
+    details = control(state())
+    assert details
+    wm.stdin.write(b"esc-down\n")
+    home = wait_for(lambda sample: sample["selection_marker"])
+    assert control(home) == details
+    wm.stdin.write(b"esc-down\n")
+    time.sleep(0.15)
+    assert control(state()) == details
+    wm.stdin.write(b"esc-up\nback\n")
+    wait_for(lambda sample: not control(sample))
+    print("details -> home retained the frame, held Esc did not repeat, controller closed home")
