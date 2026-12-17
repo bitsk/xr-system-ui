@@ -1,3 +1,9 @@
+xr-system-ui (0.3.8+lumen15) unstable; urgency=medium
+
+  * Unify panel navigation, paging and full clipboard reading.
+
+ -- openKylin XR SIG <xr@lists.openkylin.top>  Thu, 17 Dec 2026 16:52:52 +0800
+
 xr-system-ui (0.3.8+lumen14) unstable; urgency=medium
 
   * Use the headset capability profile and routed audio in wireless sessions.

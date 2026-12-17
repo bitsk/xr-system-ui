@@ -183,7 +183,6 @@ fn short(value: &str, max: usize) -> String {
 }
 pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
     let p = "panel";
-    xr_spatial_kit::controls::back(s, p, "wifi-back", "navigate-back", [24., 14.]);
     if wifi.confirming
         && let Some(ap) = &wifi.selected
     {
@@ -199,18 +198,6 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
         return;
     }
     let idle = wifi.busy.is_none();
-    label(
-        s,
-        p,
-        "wifi-title",
-        [156., 24., 300., 42.],
-        if wifi.selected.is_some() {
-            "连接网络"
-        } else {
-            "Wi-Fi"
-        },
-        false,
-    );
     if let Some(ap) = &wifi.selected {
         // A fresh authoritative sample controls connected/disconnected actions.
         let aps = access_points(state);
@@ -585,29 +572,20 @@ pub fn build(s: &mut Scene, state: &Value, wifi: &Wifi) {
             p,
             "wifi-page",
             [28., 504., 265., 36.],
-            &format!("{} 个网络 · {}/{}", aps.len(), page + 1, pages),
+            &format!("共 {} 个网络", aps.len()),
             true,
         );
-        button(
-            s,
-            p,
-            "wifi-prev",
-            [432., 496., 142., 60.],
-            "上一页",
-            "wifi:prev",
-            idle && page > 0,
-            false,
-        );
-        button(
-            s,
-            p,
-            "wifi-next",
-            [590., 496., 142., 60.],
-            "下一页",
-            "wifi:next",
-            idle && page + 1 < pages,
-            false,
-        );
+        if pages > 1 {
+            xr_spatial_kit::page::pager(
+                s,
+                p,
+                [432., 496., 300., 60.],
+                page,
+                page + 1 < pages,
+                idle,
+                ["wifi:prev", "wifi:next"],
+            );
+        }
         if !wifi.message.is_empty() {
             label(
                 s,

@@ -82,6 +82,11 @@ fn input_action(
     let matching = state.pressed && state.interaction_id.as_deref() == Some(interaction);
     match state.apply(widget, &event) {
         Some(Action::Activated(action)) => Some((action, None)),
+        Some(Action::ValueChanged { action_id, value })
+            if action_id == xr_spatial_kit::page::SEEK =>
+        {
+            Some((action_id, Some(value)))
+        }
         _ if phase == Phase::Release
             && matching
             && widget.enabled
@@ -598,7 +603,8 @@ async fn scene_loop(
                 }
             }
             let mut system = state.clone();
-            system["host_keyboard_pointer"] = json!(client.welcome["host_keyboard_pointer"] == true);
+            system["host_keyboard_pointer"] =
+                json!(client.welcome["host_keyboard_pointer"] == true);
             system["device_capability_profile"] = device_profile.clone();
             system["aether"] = json!({
                 "active": active_theme.as_ref().map(AetherTheme::id),
@@ -787,7 +793,7 @@ async fn scene_loop(
                     // ClipboardChanged carries an authoritative full selection.
                 }
                 "ClipboardChanged" => {
-                    panels.clipboard_expanded = false;
+                    panels.preview = None;
                     clipboard = payload["text"].as_str().map(str::to_owned);
                     last_result = if clipboard.is_some() {
                         "已收到真实Wayland剪贴板更新"
@@ -815,7 +821,7 @@ async fn scene_loop(
                         continue;
                     }
                     if panel == "control" && intent == "back" {
-                        go_back(&mut panels, &mut wifi, &mut bluetooth)?;
+                        go_back(&mut panels, &mut wifi, &mut bluetooth, &mut notice_revision)?;
                         scene_dirty = true;
                     } else if panels.command(panel, intent) {
                         if panel == "keyboard" && matches!(intent, "hide" | "back") {
@@ -931,8 +937,14 @@ async fn scene_loop(
                         continue;
                     };
                     let action = action.as_str();
+                    if let Some(reader) = panels.preview.as_mut()
+                        && reader.scroll(action, slider_value)
+                    {
+                        scene_dirty = true;
+                        continue;
+                    }
                     if action == "navigate-back" || action == "wifi:back" {
-                        go_back(&mut panels, &mut wifi, &mut bluetooth)?;
+                        go_back(&mut panels, &mut wifi, &mut bluetooth, &mut notice_revision)?;
                         scene_dirty = true;
                     } else if let Some(op) = action.strip_prefix("bt:") {
                         bluetooth.action(op)?;
@@ -1054,7 +1066,9 @@ async fn scene_loop(
                         )?;
                         requests_by_id.insert(id, action.into());
                     } else if action == "clipboard-expand" && panels.page == Page::Clipboard {
-                        panels.clipboard_expanded = true;
+                        panels.preview = clipboard
+                            .as_deref()
+                            .map(|text| xr_spatial_kit::page::Reader::new(text, 52, 12));
                         scene_dirty = true;
                     } else if let Some(text) = action.strip_prefix("type:") {
                         client.send("TextCommit", json!({"text":text}), &[])?;
@@ -1106,16 +1120,25 @@ fn go_back(
     panels: &mut scene::Panels,
     wifi: &mut wifi::Wifi,
     bluetooth: &mut xr_spatial_kit::bluetooth::BluetoothPanel,
+    notice_revision: &mut u64,
 ) -> Result<()> {
     match panels.page {
         Page::Notifications if panels.clear_revision.is_some() => panels.clear_revision = None,
-        Page::Clipboard if panels.clipboard_expanded => panels.clipboard_expanded = false,
+        Page::Notifications if panels.notice_page > 0 => {
+            panels.notice_page -= 1;
+            *notice_revision = u64::MAX;
+        }
+        Page::Clipboard if panels.preview.is_some() => panels.preview = None,
         Page::Wifi if wifi.editing => wifi.edit_key("key:1", None),
         Page::Wifi if wifi.confirming => wifi.confirming = false,
         Page::Wifi if wifi.selected.is_some() => wifi.back(),
+        Page::Wifi if wifi.page > 0 => wifi.page -= 1,
         Page::Bluetooth if xr_spatial_kit::bluetooth::modal(&bluetooth.state) => {
             bluetooth.cancel_prompt()?;
             panels.bluetooth_state = bluetooth.state.clone();
+        }
+        Page::Bluetooth if bluetooth.state["page"].as_u64().unwrap_or(0) > 0 => {
+            bluetooth.action("prev")?;
         }
         Page::Home | Page::Hidden => panels.page = Page::Hidden,
         _ => panels.page = Page::Home,

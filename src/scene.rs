@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::notifications::Notice;
 use serde_json::Value;
+use xr_spatial_kit::page::{self, Reader};
 use xr_spatial_kit::{Scene, Widget, controls, taskbar};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,7 +32,7 @@ pub struct Panels {
     pub keyboard: bool,
     pub notice_page: usize,
     pub clear_revision: Option<u64>,
-    pub clipboard_expanded: bool,
+    pub preview: Option<Reader>,
     pub pair_guide_dismissed: bool,
     pub keyboard_page: KeyboardPage,
     pub keys: crate::keyboard::Modifiers,
@@ -99,7 +100,7 @@ impl Panels {
             self.clear_revision = None;
         }
         if self.page != Page::Clipboard {
-            self.clipboard_expanded = false;
+            self.preview = None;
         }
         if self.page == Page::Wifi {
             self.keyboard = false;
@@ -116,14 +117,25 @@ impl Panels {
             Page::Details => &["details"],
             Page::Bluetooth => &["bluetooth"],
             Page::Notifications => &["notifications"],
-            Page::Clipboard if self.clipboard_expanded => &["clipboard", "preview"],
+            Page::Clipboard if self.preview.is_some() => &["clipboard", "preview"],
             Page::Clipboard => &["clipboard"],
             Page::Hidden | Page::Home => &[],
         };
         let modal = self.page == Page::Notifications && self.clear_revision.is_some()
             || self.page == Page::Wifi && wifi.confirming
             || self.page == Page::Bluetooth && xr_spatial_kit::bluetooth::modal(bt);
-        xr_component_ipc::PanelRoute::new(xr_component_ipc::PanelLayer::Quick, path, modal)
+        let mut route =
+            xr_component_ipc::PanelRoute::new(xr_component_ipc::PanelLayer::Quick, path, modal);
+        let page = match self.page {
+            Page::Notifications => self.notice_page,
+            Page::Bluetooth => bt["page"].as_u64().unwrap_or(0) as usize,
+            Page::Wifi => wifi.page,
+            _ => 0,
+        };
+        if page != 0 {
+            route.path.insert(1, format!("page-{page}"));
+        }
+        route
     }
 }
 fn available(state: &Value, key: &str) -> bool {
@@ -133,7 +145,7 @@ fn field<'a>(state: &'a Value, key: &str, name: &str) -> &'a str {
     state[key]["state"][name].as_str().unwrap_or("")
 }
 fn short(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
+    page::ellipsis(text, max * 2)
 }
 fn text(s: &mut Scene, parent: &str, id: &str, rect: [f32; 4], value: &str, secondary: bool) {
     s.push(
@@ -296,6 +308,38 @@ pub fn build(
             "panel",
             panels.route(wifi, bt),
         );
+        let header = match panels.page {
+            Page::Home | Page::Hidden => None,
+            Page::Xr => Some(("xr", "交互与透视")),
+            Page::Details => Some(("details", "系统详情")),
+            Page::Wifi => Some((
+                "wifi",
+                if wifi.selected.is_some() {
+                    "连接网络"
+                } else {
+                    "Wi-Fi"
+                },
+            )),
+            Page::Bluetooth => Some(("bluetooth", "蓝牙")),
+            Page::Notifications => Some(("notification", "通知中心")),
+            Page::Clipboard => Some((
+                "clipboard",
+                if panels.preview.is_some() {
+                    "剪贴板 · 预览"
+                } else {
+                    "剪贴板"
+                },
+            )),
+        };
+        if let Some((id, title)) = header {
+            page::Page::new([760., 700.]).header(
+                &mut s,
+                "panel",
+                (&format!("{id}-back"), "navigate-back"),
+                (&format!("{id}-title"), title),
+                300.,
+            );
+        }
         let first = s.widgets.len();
         let width = match panels.page {
             Page::Home => {
@@ -315,21 +359,6 @@ pub fn build(
                 760.
             }
             Page::Bluetooth => {
-                controls::back(
-                    &mut s,
-                    "panel",
-                    "bluetooth-back",
-                    "navigate-back",
-                    [24., 14.],
-                );
-                text(
-                    &mut s,
-                    "panel",
-                    "bluetooth-title",
-                    [112., 24., 440., 42.],
-                    "蓝牙",
-                    false,
-                );
                 xr_spatial_kit::bluetooth::cards(&mut s, "panel", [18., 92., 724., 540.], bt);
                 760.
             }
@@ -338,18 +367,14 @@ pub fn build(
                 704.
             }
             Page::Clipboard => {
-                clipboard_panel(&mut s, clipboard, panels.clipboard_expanded);
+                clipboard_panel(&mut s, clipboard, panels.preview.as_ref());
                 704.
             }
             Page::Hidden => unreachable!(),
         };
         for widget in &mut s.widgets[first..] {
             if widget.parent_id == "panel" {
-                if widget.id.ends_with("-back") {
-                    widget.rect[0] = 24.;
-                } else {
-                    widget.rect[0] += (760. - width) * 0.5;
-                }
+                widget.rect[0] += (760. - width) * 0.5;
             }
         }
     }
@@ -897,15 +922,6 @@ fn control(s: &mut Scene, state: &Value, volume_preview: Option<f32>) {
     }
 }
 fn xr_controls(s: &mut Scene, state: &Value) {
-    controls::back(s, "panel", "xr-back", "navigate-back", [24., 14.]);
-    text(
-        s,
-        "panel",
-        "xr-title",
-        [105., 20., 420., 52.],
-        "交互与透视",
-        false,
-    );
     let ready = available(state, "xr");
     let xr = &state["xr"]["state"];
     let prefs = &xr["preferences"];
@@ -1032,15 +1048,6 @@ fn details(s: &mut Scene, state: &Value, active_workspace: Option<u64>, last_res
     s.push(Widget::card("workspace-card", [14., 80., 572., 114.], "tile.surface").parent("panel"));
     s.push(Widget::card("ime-card", [14., 201., 572., 116.], "tile.surface").parent("panel"));
     s.push(Widget::card("device-card", [14., 325., 572., 135.], "tile.surface").parent("panel"));
-    controls::back(s, "panel", "details-back", "navigate-back", [24., 14.]);
-    text(
-        s,
-        "panel",
-        "details-title",
-        [105., 20., 420., 52.],
-        "系统详情",
-        false,
-    );
     text(
         s,
         "workspace-card",
@@ -1451,15 +1458,6 @@ fn keyboard(s: &mut Scene, state: &Value, panels: &Panels) {
 fn notifications(s: &mut Scene, state: &Value, notices: &[Notice], panels: &Panels) {
     let page = panels.notice_page;
     let p = "panel";
-    controls::back(s, p, "notification-back", "navigate-back", [24., 14.]);
-    text(
-        s,
-        &p,
-        "notification-title",
-        [98., 18., 390., 52.],
-        "通知中心",
-        false,
-    );
     if panels.clear_revision.is_some() {
         controls::confirmation(
             s,
@@ -1497,15 +1495,15 @@ fn notifications(s: &mut Scene, state: &Value, notices: &[Notice], panels: &Pane
             &card,
             &format!("{}-title", card),
             [18., 8., 370., 34.],
-            &short(&n.summary, 18),
+            &short(&n.summary, 17),
             false,
         );
         text(
             s,
             &card,
             &format!("{}-body", card),
-            [18., 50., 430., 32.],
-            &short(&n.body, 22),
+            [18., 50., if has_action { 366. } else { 508. }, 32.],
+            &short(&n.body, if has_action { 17 } else { 24 }),
             true,
         );
         if has_action {
@@ -1545,91 +1543,48 @@ fn notifications(s: &mut Scene, state: &Value, notices: &[Notice], panels: &Pane
     }
     let count = state["notifications"]["count"].as_u64().unwrap_or(0) as usize;
     if count > 3 {
-        button(
+        page::pager(
             s,
-            &p,
-            "notice-prev",
-            [24., 423., 152., 52.],
-            "上一页",
-            "notice-prev",
-            page > 0,
-        );
-        text(
-            s,
-            &p,
-            "notice-page",
-            [277., 428., 160., 42.],
-            &format!("{} / {}", page + 1, count.div_ceil(3)),
-            true,
-        );
-        button(
-            s,
-            &p,
-            "notice-next",
-            [528., 423., 152., 52.],
-            "下一页",
-            "notice-next",
+            p,
+            [196., 430., 312., 64.],
+            page,
             (page + 1) * 3 < count,
+            true,
+            ["notice-prev", "notice-next"],
         );
     }
 }
-fn clipboard_panel(s: &mut Scene, clipboard: Option<&str>, expanded: bool) {
+fn clipboard_panel(s: &mut Scene, clipboard: Option<&str>, reader: Option<&Reader>) {
     let p = "panel";
-    controls::back(s, p, "clipboard-back", "navigate-back", [24., 14.]);
-    text(
-        s,
-        &p,
-        "clipboard-title",
-        [98., 18., 565., 52.],
-        "剪贴板",
-        false,
-    );
+    let layout = page::Page::new([704., 670.]);
     let card = "clipboard-preview";
-    if expanded {
-        s.push(Widget::card(card, [24., 92., 656., 446.], "tile.surface").parent(p));
-        let chars: Vec<_> = clipboard.unwrap_or_default().chars().take(251).collect();
-        for (i, row) in chars[..chars.len().min(250)].chunks(25).enumerate() {
-            text(
+    if let Some(reader) = reader {
+        reader.draw(s, p, layout, card, "preview-line");
+        return;
+    }
+    s.push(Widget::card(card, [24., 92., 656., 148.], "tile.surface").parent(p));
+    if let Some(value) = clipboard.filter(|text| !text.is_empty()) {
+        // Bound the collapsed preview independently of selection size.
+        let sample: String = value.chars().take(190).collect();
+        let rows = page::wrap(&sample, 52);
+        if rows.len() > 3 || sample.len() < value.len() {
+            controls::pill(
                 s,
-                card,
-                &format!("preview-line-{i}"),
-                [18., 14. + i as f32 * 41., 620., 38.],
-                &row.iter().collect::<String>(),
+                p,
+                "clipboard-expand",
+                [24., 348., 656., 64.],
+                "展开预览",
+                "clipboard-expand",
                 false,
             );
         }
-        if chars.len() > 250 {
-            controls::notice(
-                s,
-                p,
-                "preview-limit",
-                [24., 552., 656., 42.],
-                "仅预览前 250 个字符，粘贴时保留完整内容",
-            );
-        }
-        return;
-    }
-    if clipboard.is_some_and(|value| value.chars().nth(75).is_some()) {
-        controls::pill(
-            s,
-            p,
-            "clipboard-expand",
-            [24., 348., 656., 64.],
-            "展开预览",
-            "clipboard-expand",
-            false,
-        );
-    }
-    s.push(Widget::card(card, [24., 80., 656., 148.], "tile.surface").parent(p));
-    if let Some(value) = clipboard.filter(|text| !text.is_empty()) {
-        let chars: Vec<_> = value.chars().take(75).collect();
-        for (i, line) in chars.chunks(25).enumerate() {
+        for (i, line) in rows.iter().take(3).enumerate() {
             text(
                 s,
                 card,
                 &format!("clipboard-text-{i}"),
                 [18., 12. + i as f32 * 40., 620., 36.],
-                &line.iter().collect::<String>(),
+                line,
                 false,
             );
         }
@@ -1676,7 +1631,7 @@ mod controller_tests {
             clear_revision: Some(4),
             ..Default::default()
         };
-        let clipboard = "隐私".repeat(130);
+        let clipboard = "隐私".repeat(200) + "末尾";
         let render =
             |p: &Panels| build(&json!({}), &[], None, Some(&clipboard), "", p, &wifi, None);
         let confirmation = render(&panels);
@@ -1697,16 +1652,25 @@ mod controller_tests {
                 .iter()
                 .any(|w| w.action_id == "clipboard-expand")
         );
-        panels.clipboard_expanded = true;
+        panels.preview = Some(Reader::new(&clipboard, 52, 12));
         let preview = panels.route(&wifi, &Value::Null);
         assert_eq!(preview.path, ["clipboard", "preview"]);
         assert!(!preview.accepts(&json!({"route":modal})));
+        assert!(render(&panels).widgets.iter().any(|w| w.id == page::SEEK));
+        assert!(
+            panels
+                .preview
+                .as_mut()
+                .unwrap()
+                .scroll(page::SEEK, Some(999.))
+        );
         assert!(
             render(&panels)
                 .widgets
                 .iter()
-                .any(|w| w.id == "preview-limit")
+                .any(|w| w.text.ends_with("末尾"))
         );
+        assert_eq!(panels.route(&wifi, &Value::Null), preview);
         panels.command("keyboard", "show");
         panels.keyboard_page = KeyboardPage::Symbols;
         let symbols = panels.keyboard_route();
