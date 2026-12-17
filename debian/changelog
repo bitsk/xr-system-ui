@@ -1,3 +1,9 @@
+xr-system-ui (0.3.8+lumen17) unstable; urgency=medium
+
+  * Describe near touch and palm menus in the hand controls.
+
+ -- openKylin XR SIG <xr@lists.openkylin.top>  Fri, 18 Dec 2026 00:05:47 +0800
+
 xr-system-ui (0.3.8+lumen16) unstable; urgency=medium
 
   * Explain active Direct hand gestures in the input controls.
