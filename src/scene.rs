@@ -955,7 +955,9 @@ fn xr_controls(s: &mut Scene, state: &Value) {
             .enabled(ready && (mode != "hands" || xr["capabilities"]["hand_tracking"] == true)),
         );
     }
+    let gestures = xr["runtime"]["middle_pinch_scroll"] == true;
     let active = match xr["runtime"]["active_source"].as_str() {
+        Some("hands") if gestures => "手势 · 食指捏合点按或拖动，中指捏合滚动",
         Some("hands") => "当前：手势",
         Some("controllers") => "当前：手柄",
         _ => "等待有效输入",
@@ -1001,6 +1003,10 @@ fn xr_controls(s: &mut Scene, state: &Value) {
         } else if key == "hand_tracking" && on == Some(true) {
             if prefs["input_mode"] == "controllers" {
                 "手柄模式下暂停"
+            } else if gestures && xr["runtime"]["active_source"] == "hands" {
+                "握拳移窗，双手抓握缩放"
+            } else if gestures && prefs["input_mode"] == "auto" && xr["hand_service_started"] == true {
+                "放下手柄 3 秒，抬手操作"
             } else if xr["hand_service_started"] == true {
                 "运行中"
             } else {
